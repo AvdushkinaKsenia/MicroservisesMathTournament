@@ -12,6 +12,18 @@ internal static class TournamentEndpoints
 {
     internal static void MapTournamentEndpoints(this WebApplication app)
     {
+        app.MapGet("/session", (HttpContext http) =>
+        {
+            http.Response.Headers.CacheControl = "private, no-store";
+            return new
+            {
+                Id = Actor(http),
+                Role = http.User.IsInRole(TournamentIdentity.Organizer)
+                    ? TournamentIdentity.Organizer
+                    : TournamentIdentity.Captain
+            };
+        }).RequireAuthorization().RequireRateLimiting("tournament");
+
         var group = app.MapGroup("/tournaments").WithTags("Tournament").RequireRateLimiting("tournament");
         group.MapGet("", List);
         group.MapGet("/{id}", Get);
