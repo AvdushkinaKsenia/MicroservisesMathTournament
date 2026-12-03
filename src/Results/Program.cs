@@ -1,9 +1,3 @@
-
-var builder = WebApplication.CreateBuilder(new WebApplicationOptions
-{
-    Args = args
-});
-
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
     Args = args
