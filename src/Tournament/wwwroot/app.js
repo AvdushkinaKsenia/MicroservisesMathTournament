@@ -60,7 +60,7 @@ let loadController;
 let modalAction;
 let submitting = false;
 let toastTimer;
-let preparationTimer;
+let progressTimer;
 
 const organizer = () => state.account?.role === 'Organizer';
 const captain = () => state.account?.role === 'Captain';
@@ -141,7 +141,7 @@ function viewName() {
 
 function render() {
     const view = viewName();
-    schedulePreparationRefresh();
+    scheduleProgressRefresh();
     const [title, subtitle] = views[view];
     $('#page-title').textContent = title;
     $('#page-subtitle').textContent = subtitle;
@@ -191,15 +191,18 @@ function render() {
     else content.innerHTML = error + overview(tournament, editable(), captain());
 }
 
-function schedulePreparationRefresh() {
-    clearTimeout(preparationTimer);
+function scheduleProgressRefresh() {
+    clearTimeout(progressTimer);
     const current = state.tournament;
-    if (state.loading || !current?.games.some(game => ['Preparing', 'Compensating'].includes(game.preparationStatus)))
+    const preparing = current?.games.some(game => ['Preparing', 'Compensating'].includes(game.preparationStatus));
+    const awaitingResults = owner() && current?.status === 'Running' &&
+        (current.games.some(game => game.status === 'Running') || current.games.every(game => game.status === 'Completed'));
+    if (state.loading || !(preparing || awaitingResults))
         return;
 
-    preparationTimer = setTimeout(async () => {
+    progressTimer = setTimeout(async () => {
         if (dialog.open) {
-            schedulePreparationRefresh();
+            scheduleProgressRefresh();
             return;
         }
         const token = state.account?.token;
@@ -213,7 +216,7 @@ function schedulePreparationRefresh() {
         } catch {
             // The refresh button is still available if the connection drops.
         }
-        if (state.tournament === current) schedulePreparationRefresh();
+        if (state.tournament === current) scheduleProgressRefresh();
     }, 2000);
 }
 
