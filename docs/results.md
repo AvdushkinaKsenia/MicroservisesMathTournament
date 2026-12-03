@@ -68,3 +68,43 @@ http://127.0.0.1:5103/openapi/v1.json
 6. Накопительная турнирная таблица и WinnerDetermined.
 7. Публичное API результатов.
 8. Восстановление после перезапуска и процессные тесты.
+
+## Persistence
+
+Results uses SQLite and Entity Framework Core 10.
+
+Database location:
+
+`src/Results/App_Data/results.db`
+
+The database schema is managed through EF Core migrations.
+
+Create a migration:
+
+```powershell
+dotnet ef migrations add MigrationName --project src/Results/Results.csproj --startup-project src/Results/Results.csproj --output-dir Infrastructure/Persistence/Migrations
+```
+
+Apply migrations:
+
+```powershell
+dotnet ef database update --project src/Results/Results.csproj --startup-project src/Results/Results.csproj
+```
+
+The application also applies existing migrations during startup.
+
+## Persistence tables
+
+| Table | Purpose |
+|---|---|
+| `InboxMessages` | Durable storage for incoming events |
+| `OutboxMessages` | Durable storage for outgoing events |
+| `Tournaments` | Tournament projections |
+| `Games` | Game projections and readiness state |
+| `GameResults` | Final results for individual games |
+| `TournamentStandings` | Cumulative tournament standings |
+
+The SQLite database file is excluded from Git.
+Migration source files are committed to the repository.
+
+

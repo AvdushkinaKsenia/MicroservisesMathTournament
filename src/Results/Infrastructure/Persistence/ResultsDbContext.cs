@@ -1,0 +1,188 @@
+
+using Microsoft.EntityFrameworkCore;
+
+namespace MathTournament.ResultsService.Infrastructure.Persistence;
+
+public sealed class ResultsDbContext(
+    DbContextOptions<ResultsDbContext> options)
+    : DbContext(options)
+{
+    public DbSet<InboxMessageEntity> InboxMessages =>
+        Set<InboxMessageEntity>();
+
+    public DbSet<OutboxMessageEntity> OutboxMessages =>
+        Set<OutboxMessageEntity>();
+
+    public DbSet<TournamentProjectionEntity> Tournaments =>
+        Set<TournamentProjectionEntity>();
+
+    public DbSet<GameProjectionEntity> Games =>
+        Set<GameProjectionEntity>();
+
+    public DbSet<GameResultEntity> GameResults =>
+        Set<GameResultEntity>();
+
+    public DbSet<TournamentStandingEntity> TournamentStandings =>
+        Set<TournamentStandingEntity>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+
+        ConfigureInbox(modelBuilder);
+        ConfigureOutbox(modelBuilder);
+        ConfigureTournaments(modelBuilder);
+        ConfigureGames(modelBuilder);
+        ConfigureGameResults(modelBuilder);
+        ConfigureTournamentStandings(modelBuilder);
+    }
+
+    private static void ConfigureInbox(ModelBuilder modelBuilder)
+    {
+        var entity = modelBuilder.Entity<InboxMessageEntity>();
+
+        entity.ToTable("InboxMessages");
+
+        entity.HasKey(x => x.Id);
+
+        entity.Property(x => x.Id).HasMaxLength(200);
+        entity.Property(x => x.Type).HasMaxLength(150).IsRequired();
+        entity.Property(x => x.Producer).HasMaxLength(100).IsRequired();
+        entity.Property(x => x.TournamentId).HasMaxLength(200).IsRequired();
+        entity.Property(x => x.GameId).HasMaxLength(200);
+        entity.Property(x => x.CorrelationId).HasMaxLength(200).IsRequired();
+        entity.Property(x => x.CausationId).HasMaxLength(200);
+        entity.Property(x => x.Status).HasMaxLength(30).IsRequired();
+        entity.Property(x => x.Fingerprint).HasMaxLength(128).IsRequired();
+        entity.Property(x => x.PayloadJson).IsRequired();
+
+        entity.HasIndex(x => new
+        {
+            x.TournamentId,
+            x.GameId,
+            x.Status
+        });
+
+        entity.HasIndex(x => x.ReceivedAtUtc);
+        entity.HasIndex(x => x.Fingerprint);
+    }
+
+    private static void ConfigureOutbox(ModelBuilder modelBuilder)
+    {
+        var entity = modelBuilder.Entity<OutboxMessageEntity>();
+
+        entity.ToTable("OutboxMessages");
+
+        entity.HasKey(x => x.Id);
+
+        entity.Property(x => x.Id).HasMaxLength(200);
+        entity.Property(x => x.Type).HasMaxLength(150).IsRequired();
+        entity.Property(x => x.Producer).HasMaxLength(100).IsRequired();
+        entity.Property(x => x.TournamentId).HasMaxLength(200).IsRequired();
+        entity.Property(x => x.GameId).HasMaxLength(200);
+        entity.Property(x => x.CorrelationId).HasMaxLength(200).IsRequired();
+        entity.Property(x => x.CausationId).HasMaxLength(200);
+        entity.Property(x => x.Status).HasMaxLength(30).IsRequired();
+        entity.Property(x => x.PayloadJson).IsRequired();
+
+        entity.HasIndex(x => new
+        {
+            x.Status,
+            x.NextAttemptAtUtc
+        });
+
+        entity.HasIndex(x => new
+        {
+            x.TournamentId,
+            x.GameId
+        });
+    }
+
+    private static void ConfigureTournaments(ModelBuilder modelBuilder)
+    {
+        var entity = modelBuilder.Entity<TournamentProjectionEntity>();
+
+        entity.ToTable("Tournaments");
+
+        entity.HasKey(x => x.TournamentId);
+
+        entity.Property(x => x.TournamentId).HasMaxLength(200);
+        entity.Property(x => x.Name).HasMaxLength(300).IsRequired();
+        entity.Property(x => x.TiePolicy).HasMaxLength(100).IsRequired();
+        entity.Property(x => x.Status).HasMaxLength(30).IsRequired();
+        entity.Property(x => x.ExpectedTeamIdsJson).IsRequired();
+        entity.Property(x => x.ExpectedGameIdsJson).IsRequired();
+
+        entity.HasIndex(x => x.Status);
+    }
+
+    private static void ConfigureGames(ModelBuilder modelBuilder)
+    {
+        var entity = modelBuilder.Entity<GameProjectionEntity>();
+
+        entity.ToTable("Games");
+
+        entity.HasKey(x => x.GameId);
+
+        entity.Property(x => x.GameId).HasMaxLength(200);
+        entity.Property(x => x.TournamentId).HasMaxLength(200).IsRequired();
+        entity.Property(x => x.Status).HasMaxLength(30).IsRequired();
+
+        entity.HasIndex(x => new
+        {
+            x.TournamentId,
+            x.Status
+        });
+
+        entity.HasIndex(x => x.Finalized);
+    }
+
+    private static void ConfigureGameResults(ModelBuilder modelBuilder)
+    {
+        var entity = modelBuilder.Entity<GameResultEntity>();
+
+        entity.ToTable("GameResults");
+
+        entity.HasKey(x => x.Id);
+
+        entity.Property(x => x.TournamentId).HasMaxLength(200).IsRequired();
+        entity.Property(x => x.GameId).HasMaxLength(200).IsRequired();
+        entity.Property(x => x.TeamId).HasMaxLength(200).IsRequired();
+
+        entity.HasIndex(x => new
+        {
+            x.GameId,
+            x.TeamId
+        }).IsUnique();
+
+        entity.HasIndex(x => new
+        {
+            x.TournamentId,
+            x.Place
+        });
+    }
+
+    private static void ConfigureTournamentStandings(ModelBuilder modelBuilder)
+    {
+        var entity = modelBuilder.Entity<TournamentStandingEntity>();
+
+        entity.ToTable("TournamentStandings");
+
+        entity.HasKey(x => x.Id);
+
+        entity.Property(x => x.TournamentId).HasMaxLength(200).IsRequired();
+        entity.Property(x => x.TeamId).HasMaxLength(200).IsRequired();
+
+        entity.HasIndex(x => new
+        {
+            x.TournamentId,
+            x.TeamId
+        }).IsUnique();
+
+        entity.HasIndex(x => new
+        {
+            x.TournamentId,
+            x.Place
+        });
+    }
+}
