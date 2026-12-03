@@ -18,6 +18,8 @@ permissions:
 jobs:
   integration:
     runs-on: ubuntu-24.04
+    env:
+      COMPOSE_PROJECT_NAME: math-tournament-ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,12 +41,22 @@ jobs:
         run: |
           dotnet run --project tests/Contracts.Checks --no-build
           dotnet test tests/Tournament.UnitTests --no-build
+          python3 -B tests/tournament_http.py
+          python3 -B tests/tournament_saga.py
+          python3 -B tests/tournament_results.py
+          python3 -B tests/tournament_operations.py
           dotnet test tests/Scores.UnitTests --no-build
+          python3 -B tests/Scores.Checks/check_start.py
+          python3 -B tests/Scores.Checks/check_facts.py
+          python3 -B tests/Scores.Checks/check_recovery.py
+          python3 -B tests/Scores.Checks/check_public.py
+          python3 -B tests/Scores.Checks/check_simulator.py
           python3 -B tests/Scores.Checks/check_tournament_peer.py
           python3 -B tests/Scores.Checks/check_simulator_replay.py
           dotnet run --project tests/Results.Checks --no-build
           dotnet test tests/Results.Tests --no-build
           dotnet test tests/TwoPhaseLab.Tests --no-build
+          dotnet run --project src/TwoPhaseLab --no-build -- "$RUNNER_TEMP/two-phase-lab"
       - name: Validate Compose and build images
         run: |
           python3 integration/init.py
@@ -66,9 +78,15 @@ jobs:
           stand=(docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo --profile results)
           "${stand[@]}" up -d --wait
           "${RUNNER_TEMP}/integration-browser/bin/python" tests/Integration/scenario.py --frontend --full --browser --restart-command "${stand[@]}" restart
+      - name: Show stand logs on failure
+        if: failure()
+        run: |
+          if [ -f integration/.stand/.env ]; then
+            docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo --profile results logs --tail=80
+          fi
       - name: Stop stand
         if: always()
         run: |
           if [ -f integration/.stand/.env ]; then
-            docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo --profile results down
+            docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo --profile results down --volumes
           fi
