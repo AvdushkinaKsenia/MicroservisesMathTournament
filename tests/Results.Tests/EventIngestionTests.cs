@@ -1,3 +1,4 @@
+
 using System.Text.Json;
 using MathTournament.ResultsService.Application.Events;
 using MathTournament.ResultsService.Infrastructure.Persistence;
@@ -258,7 +259,9 @@ public sealed class EventIngestionTests
 
             var context = new ResultsDbContext(options);
 
-            await context.Database.EnsureCreatedAsync();
+            // Проверяем настоящую EF Core migration,
+            // а не создаём схему напрямую из текущей модели.
+            await context.Database.MigrateAsync();
 
             return new TestDatabase(
                 connection,

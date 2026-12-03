@@ -312,6 +312,15 @@ public sealed class EventProcessor(
                     "Conflicting ScoresReady snapshot.");
             }
 
+            // Снимок уже сохранён, но предыдущий процесс мог завершиться
+            // до финализации игры. Повторная доставка идентичного события
+            // должна повторно запустить проверку условий финализации.
+            await gameFinalizer.TryFinalizeAsync(
+                message.TournamentId,
+                message.GameId,
+                message.Id,
+                cancellationToken);
+
             return EventProcessingResult.Success();
         }
 
