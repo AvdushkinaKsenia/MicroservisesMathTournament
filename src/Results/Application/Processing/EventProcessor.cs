@@ -1,12 +1,14 @@
+
 using System.Text.Json;
-using Microsoft.EntityFrameworkCore;
 using MathTournament.ResultsService.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 
 namespace MathTournament.ResultsService.Application.Processing;
 
 public sealed class EventProcessor(
     ResultsDbContext db,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    GameFinalizer gameFinalizer)
 {
     private static readonly JsonSerializerOptions JsonOptions =
         new(JsonSerializerDefaults.Web);
@@ -121,12 +123,12 @@ public sealed class EventProcessor(
         JsonElement data,
         CancellationToken cancellationToken)
     {
-        var tournament = await db.Tournaments
+        var tournamentExists = await db.Tournaments
             .AnyAsync(
                 x => x.TournamentId == message.TournamentId,
                 cancellationToken);
 
-        if (!tournament)
+        if (!tournamentExists)
         {
             return EventProcessingResult.Pending(
                 "Waiting for TournamentStartedForResults.");
@@ -215,9 +217,7 @@ public sealed class EventProcessor(
         }
 
         if (data.ValueKind != JsonValueKind.String
-            || !DateTimeOffset.TryParse(
-                data.GetString(),
-                out var deadline))
+            || !DateTimeOffset.TryParse(data.GetString(), out _))
         {
             return EventProcessingResult.Invalid(
                 "Invalid closure deadline.");
@@ -235,6 +235,12 @@ public sealed class EventProcessor(
         game.UpdatedAtUtc = timeProvider.GetUtcNow().UtcDateTime;
 
         await db.SaveChangesAsync(cancellationToken);
+
+        await gameFinalizer.TryFinalizeAsync(
+            message.TournamentId,
+            message.GameId,
+            message.Id,
+            cancellationToken);
 
         return EventProcessingResult.Success();
     }
@@ -314,6 +320,12 @@ public sealed class EventProcessor(
         game.UpdatedAtUtc = timeProvider.GetUtcNow().UtcDateTime;
 
         await db.SaveChangesAsync(cancellationToken);
+
+        await gameFinalizer.TryFinalizeAsync(
+            message.TournamentId,
+            message.GameId,
+            message.Id,
+            cancellationToken);
 
         return EventProcessingResult.Success();
     }

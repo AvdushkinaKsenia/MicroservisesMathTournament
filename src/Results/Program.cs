@@ -33,6 +33,8 @@ builder.Services.AddScoped<InboxProcessor>();
 // Фоновый обработчик Inbox.
 builder.Services.AddHostedService<InboxBackgroundService>();
 
+builder.Services.AddScoped<GameFinalizer>();
+
 // Определяем путь к SQLite.
 var databasePath =
     builder.Configuration["Results:DatabasePath"]
