@@ -1,6 +1,8 @@
 using System.Text.Json;
 using MathTournament.Contracts;
 
+ScoreContractChecks.Run();
+
 PublicTeam[] teams = [new("team-a", "Команда А"), new("team-b", "Команда Б")];
 string[] games = ["game-1", "game-2"];
 
@@ -16,7 +18,17 @@ Check(TournamentStartedForSimulator.MessageType,
     new TournamentStartedForSimulator(["team-a", "team-b"], games),
     "teamIds", "gameIds");
 
-Console.WriteLine("All three tournament-start wire contracts passed.");
+var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
+Check(PreparationMessage.ReserveScoreboard, new ReserveScoreboard("attempt", deadline, ["team-a"], ["task"]),
+    "attemptId", "deadline", "teamIds", "taskIds");
+Check(PreparationMessage.ReleaseForms, new ReleaseReservation("attempt"), "attemptId");
+Check(PreparationMessage.FormsPreparationRejected, new PreparationReply("attempt", "unavailable"), "attemptId", "reason");
+Check(GameStartedForScores.MessageType,
+    new GameStartedForScores("attempt", deadline, deadline.AddSeconds(30), [new("task", 10, 0)],
+        new Dictionary<string, decimal> { ["normal"] = 1 }),
+    "attemptId", "solutionsDue", "appealsDue", "tasks", "modifiers");
+
+Console.WriteLine("Tournament and game-preparation wire contracts passed.");
 
 static void Check<T>(string messageType, T data, params string[] expectedDataFields)
 {
