@@ -105,3 +105,11 @@ Results. Для SSE отключена буферизация прокси. Уч
 `TournamentFinalizer` запрашивает строки для `WinnerDetermined` до сохранения
 рассчитанной таблицы. Для полного сценария нужен образ с миграциями, корректными
 официальными итогами и доставкой обоих событий в Tournament и Scores.
+
+При запуске именно `a8246ce` на чистой SQLite запрос
+`GET /api/tournaments/{id}/games/{gameId}/results` вернул HTTP 500. В логах Results
+зафиксирована ошибка `SQLite Error 1: no such table: InboxMessages`. Доставка
+`TournamentStartedForResults`, закрытий окон и `ScoresReady` не проходит.
+`/health/ready` отвечает даже с пустой схемой, поэтому для готового образа нужен
+также успешный запрос к таблицам. Зафиксирован результат штатного прогона без
+подмены Results и без ручной подготовки его SQLite.

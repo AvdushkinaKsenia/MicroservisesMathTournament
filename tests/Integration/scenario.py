@@ -201,7 +201,7 @@ class Stand:
         return self.state()["games"][number - 1]["status"] == "Completed"
 
 
-def main(args):
+def main(args, *, restart=None):
     stand = Stand(plain=args.plain)
     for service in ("tournament", "scores", "simulator") + (("frontend",) if args.frontend else ()):
         wait(f"{service} healthy", lambda: stand.healthy(service))
@@ -215,7 +215,19 @@ def main(args):
     stand.verify_cap_and_saga()
     edge = "frontend" if args.frontend else "scores"
     stand.game(1, edge)
+    if restart is None and args.restart_command:
+        def restart():
+            subprocess.run(args.restart_command, check=True)
+
     if not args.full:
+        if restart:
+            before = stand.call("scores", stand.board)
+            restart()
+            for service in ("tournament", "scores", "simulator"):
+                wait(f"{service} healthy after restart", lambda: stand.healthy(service))
+            assert stand.call("scores", stand.board) == before
+            assert stand.state()["status"] == "Running"
+            print("PASS: Tournament, Scores and Simulator restart with persistent state", flush=True)
         return
     wait("Results ready", lambda: stand.healthy("results"))
     wait("GameFinalized reaches Tournament", lambda: stand.game_finalized(1))
@@ -229,8 +241,8 @@ def main(args):
     assert [row["teamId"] for row in official["standings"] if row["isWinner"]] == ["a"]
     if args.frontend:
         assert stand.call("frontend", "/results-api" + path) == (200, official)
-    if args.restart_command:
-        subprocess.run(args.restart_command, check=True)
+    if restart:
+        restart()
         for service in ("tournament", "scores", "results", "simulator"):
             wait(f"{service} healthy after restart", lambda: stand.healthy(service))
         assert stand.call("results", path) == (200, official)

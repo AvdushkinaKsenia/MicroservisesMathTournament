@@ -69,7 +69,7 @@ jobs:
             python3 tests/Integration/scenario.py --frontend --full --restart-command "${stand[@]}" restart
           else
             "${stand[@]}" up -d --wait
-            python3 tests/Integration/scenario.py --frontend
+            python3 tests/Integration/scenario.py --frontend --restart-command "${stand[@]}" restart
           fi
       - name: Stop stand
         if: always()

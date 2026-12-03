@@ -3,14 +3,17 @@ import argparse
 import contextlib
 import os
 from pathlib import Path
+import json
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
 import yaml
 
-from scenario import STAND, URLS
+from scenario import STAND, URLS, main as scenario
 
 ROOT = STAND.parents[1]
 APPS = {"tournament": ("Tournament", "Tournament"), "scores": ("Scores.Host", "Scores.Host"),
@@ -51,27 +54,44 @@ def main():
         folder = Path(directory)
         names = APPS.keys() if options.full else ("tournament", "scores", "simulator")
         logs = {}
-        for name in names:
-            project, assembly = APPS[name]
-            dll = ROOT / "src" / project / "bin" / options.configuration / "net10.0" / (assembly + ".dll")
-            if not dll.is_file():
-                raise FileNotFoundError(dll)
-            file = folder / (name + ".log")
-            logs[name] = file
-            env = environment(name, folder, secrets, base, demo)
-            with file.open("wb") as stream:
-                process = subprocess.Popen([os.environ.get("DOTNET_HOST_PATH", "dotnet"), str(dll)],
-                                           cwd=dll.parent, env=env, stdout=stream, stderr=subprocess.STDOUT)
-            stack.callback(stop, process)
-        scenario = [sys.executable, str(Path(__file__).with_name("scenario.py")), "--plain"]
-        if options.full:
-            scenario.append("--full")
-        result = subprocess.run(scenario)
-        if result.returncode:
+        processes = {}
+
+        def start_all():
+            for name in names:
+                project, assembly = APPS[name]
+                dll = ROOT / "src" / project / "bin" / options.configuration / "net10.0" / (assembly + ".dll")
+                if not dll.is_file():
+                    raise FileNotFoundError(dll)
+                file = folder / (name + ".log")
+                logs[name] = file
+                env = environment(name, folder, secrets, base, demo)
+                with file.open("ab") as stream:
+                    process = subprocess.Popen([os.environ.get("DOTNET_HOST_PATH", "dotnet"), str(dll)],
+                                               cwd=dll.parent, env=env, stdout=stream, stderr=subprocess.STDOUT)
+                processes[name] = process
+                stack.callback(stop, process)
+
+        def restart():
+            for process in processes.values():
+                stop(process)
+            start_all()
+
+        start_all()
+        try:
+            scenario(SimpleNamespace(plain=True, frontend=False, full=options.full, restart_command=None),
+                     restart=restart)
+            with contextlib.closing(sqlite3.connect(folder / "scores.db")) as db:
+                rows = db.execute("SELECT Envelope FROM outbox "
+                                  "WHERE json_extract(Envelope, '$.type') = 'ScoresReady'").fetchall()
+            first = next(json.loads(payload) for (payload,) in rows if json.loads(payload)["gameId"] == "g1")
+            assert len(first["data"]["appliedVerdicts"]) == 4, first
+            assert first["data"]["rows"] == [{"teamId": "a", "score": 7}, {"teamId": "b", "score": 2}]
+            print("PASS: ScoresReady includes both appeal verdicts and the expected final scores")
+        except Exception:
             for name, file in logs.items():
                 print(f"--- {name} ---\n{file.read_text(encoding='utf-8', errors='replace')[-4500:]}", file=sys.stderr)
-        return result.returncode
-
+            raise
+        return 0
 
 def stop(process):
     if process.poll() is None:
