@@ -182,6 +182,16 @@ def exercise(dotnet, assembly, scratch, probe, replies):
             expect(base, 409, "POST", cup + "/games/g2/start", token=owner, key="wrong-game",
                    revision=revision(), code="previous_game_not_completed_or_wrong_order")
 
+            with closing(sqlite3.connect(scratch / "tournament.db")) as db, db:
+                db.execute("UPDATE tasks SET Correct = '1000000001' WHERE GameId = 'g1'")
+            before_guard = revision()
+            expect(base, 409, "POST", first_game + "/start", token=owner, key="legacy-scoring",
+                   revision=before_guard, code="incompatible_game_scoring")
+            assert state()["attemptId"] is None and revision() == before_guard
+            assert not probe.messages("ReserveScoreboard", accepted=False)
+            with closing(sqlite3.connect(scratch / "tournament.db")) as db, db:
+                db.execute("UPDATE tasks SET Correct = '10' WHERE GameId = 'g1'")
+
             rejected = start("rejected")
             reserve = delivery("ReserveScoreboard", rejected)
             attempts = probe.messages("ReserveScoreboard", rejected, accepted=False)
@@ -212,6 +222,19 @@ def exercise(dotnet, assembly, scratch, probe, replies):
             restored = wait_for(state, lambda item: item["status"] == "Compensating", "timeout after restart")
             assert restored["attemptId"] == expired and restored["failure"] == "preparation_timeout"
             finish_compensation(expired)
+
+            legacy_attempt = start("legacy-attempt")
+            delivery("ReserveScoreboard", legacy_attempt)
+            reply("ScoreboardReserved", "scores", legacy_attempt)
+            delivery("ReserveForms", legacy_attempt)
+            with closing(sqlite3.connect(scratch / "tournament.db")) as db, db:
+                db.execute("UPDATE form_modifiers SET Value = '1000000001' WHERE GameId = 'g1'")
+            reply("FormsReserved", "forms", legacy_attempt)
+            assert state()["failure"] == "incompatible_game_scoring"
+            assert state()["gameStatus"] == "Configured"
+            finish_compensation(legacy_attempt)
+            with closing(sqlite3.connect(scratch / "tournament.db")) as db, db:
+                db.execute("UPDATE form_modifiers SET Value = '1' WHERE GameId = 'g1'")
 
             completed = start("complete")
             assert len({rejected, expired, completed}) == 3

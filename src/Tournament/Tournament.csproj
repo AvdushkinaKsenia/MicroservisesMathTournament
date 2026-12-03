@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Content Update="wwwroot/**" CopyToOutputDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="Tournament.UnitTests" />
     <ProjectReference Include="../Shared.Contracts/Shared.Contracts.csproj" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.15" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.15" />

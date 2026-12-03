@@ -18,6 +18,7 @@ const gameConfig = game => game.config ?? game;
 const gameStatus = game => ['Preparing', 'Compensating'].includes(game.preparationStatus)
     ? game.preparationStatus : game.status;
 const preparationFailures = {
+    incompatible_game_scoring: 'Настройки баллов выходят за допустимые диапазоны Scores.',
     preparation_timeout: 'Истёк срок подготовки игры.',
     scoreboard_preparation_rejected: 'Scores отклонил резервирование таблицы.',
     forms_preparation_rejected: 'Поставщик отклонил резервирование бланков.'

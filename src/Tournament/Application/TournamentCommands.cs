@@ -54,6 +54,8 @@ internal sealed class TournamentCommands(
     internal Task<CommandResult> Start(string id, CommandContext context, CancellationToken ct) =>
         Change(id, "start", null, context, tournament =>
         {
+            Rules.Ensure(Rules.ProjectionName(tournament.Name) &&
+                tournament.Teams.All(team => Rules.ProjectionName(team.Name)), "incompatible_projection_name");
             tournament.Start();
             QueueStart(tournament);
         }, ct);

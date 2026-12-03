@@ -19,6 +19,7 @@ internal sealed class GamePreparation(
         var previous = game.CurrentAttempt();
         Rules.Ensure(previous is null || previous.Phase == PreparationPhase.Compensated,
             "game_preparation_in_progress");
+        Rules.Ensure(HasCompatibleScoring(game), "incompatible_game_scoring");
         Rules.Ensure(peers.Find(IntegrationPeers.Scores) is not null && peers.Find(IntegrationPeers.Forms) is not null,
             "game_preparation_peers_required", 503);
 
@@ -118,6 +119,12 @@ internal sealed class GamePreparation(
             return;
         }
 
+        if (!HasCompatibleScoring(game))
+        {
+            Compensate(tournament, attempt, "incompatible_game_scoring", cause);
+            return;
+        }
+
         attempt.Succeed();
         game.Start(clock.GetUtcNow());
         tournament.Revision++;
@@ -155,6 +162,10 @@ internal sealed class GamePreparation(
 
     private void Send<T>(PreparationAttempt attempt, string destination, string type, T data, string cause, int version = 1) =>
         outbox.Enqueue(destination, type, attempt.TournamentId, attempt.GameId, data, cause, version);
+
+    private static bool HasCompatibleScoring(Game game) =>
+        game.Tasks.All(task => Rules.AnswerValue(task.Correct) && Rules.AnswerValue(task.Incorrect)) &&
+        game.Modifiers.All(modifier => Rules.FormMultiplier(modifier.Value));
 
     private static string[] TeamIds(Tournament tournament) =>
         tournament.Teams.Select(team => team.Id).Order(StringComparer.Ordinal).ToArray();
