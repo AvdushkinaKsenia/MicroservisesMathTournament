@@ -1,0 +1,13 @@
+.git
+**/bin
+**/obj
+**/__pycache__
+**/TestResults
+**/*.db*
+**/*.sqlite*
+**/*.log
+**/*.pfx
+**/*.pem
+**/*.key
+**/.env
+**/.env.*
