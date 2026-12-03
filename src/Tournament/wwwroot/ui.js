@@ -9,7 +9,7 @@ export const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></s
 const labels = {
     Draft: 'Черновик', Registration: 'Регистрация открыта', Running: 'Турнир идёт',
     Configured: 'Ожидает старта', Preparing: 'Подготовка игры',
-    Compensating: 'Освобождаем резервы', Completed: 'Завершён'
+    Compensating: 'Освобождаем резервы', Completed: 'Турнир завершён'
 };
 
 const dateFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'long', timeStyle: 'short' });
@@ -25,7 +25,9 @@ const preparationFailures = {
 
 function badge(status, game = false) {
     const known = Object.hasOwn(labels, status);
-    return `<span class="badge ${known ? status.toLowerCase() : ''}">${escapeHtml(game && status === 'Running' ? 'Игра идёт' : known ? labels[status] : status)}</span>`;
+    const gameLabels = { Running: 'Игра идёт', Completed: 'Игра завершена' };
+    const label = game && Object.hasOwn(gameLabels, status) ? gameLabels[status] : known ? labels[status] : status;
+    return `<span class="badge ${known ? status.toLowerCase() : ''}">${escapeHtml(label)}</span>`;
 }
 
 function button(text, action, glyph, style = 'primary', attributes = '') {
@@ -143,7 +145,8 @@ export function gamesView(tournament, editable, owner) {
                 </div>` : ''}
                 ${game.preparationFailure ? `<p>${escapeHtml(preparationFailures[game.preparationFailure] ?? 'Подготовка не удалась.')}</p>` : ''}
                 ${game.preparationStatus === 'Compensated' ? '<p>Оба резерва освобождены.</p>' : ''}
-                ${game.solutionsDue ? `<p>Решения до ${escapeHtml(formatDate(game.solutionsDue))}. Апелляции до ${escapeHtml(formatDate(game.appealsDue))}.</p>` : ''}
+                ${game.solutionsDue ? `<p>${game.solutionsClosed ? 'Приём решений закрыт.' : `Решения до ${escapeHtml(formatDate(game.solutionsDue))}.`}
+                    ${game.appealsClosed ? 'Приём апелляций закрыт.' : `Апелляции до ${escapeHtml(formatDate(game.appealsDue))}.`}</p>` : ''}
             </div><div class="game-actions">${badge(gameStatus(game), true)}${controls}${launch}</div>
         </article>`;
     }).join('') || `<section class="panel"><div class="empty">${icon('game')}

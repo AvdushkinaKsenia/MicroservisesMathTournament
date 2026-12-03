@@ -47,8 +47,14 @@ namespace MathTournament.TournamentService.Infrastructure.Migrations
                     b.Property<int>("AppealSeconds")
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool>("AppealsClosed")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTimeOffset?>("AppealsDue")
                         .HasColumnType("TEXT");
+
+                    b.Property<long?>("AppealsDueUnixMs")
+                        .HasColumnType("INTEGER");
 
                     b.Property<int>("Position")
                         .HasColumnType("INTEGER");
@@ -56,8 +62,14 @@ namespace MathTournament.TournamentService.Infrastructure.Migrations
                     b.Property<int>("SolutionSeconds")
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool>("SolutionsClosed")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTimeOffset?>("SolutionsDue")
                         .HasColumnType("TEXT");
+
+                    b.Property<long?>("SolutionsDueUnixMs")
+                        .HasColumnType("INTEGER");
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -70,6 +82,10 @@ namespace MathTournament.TournamentService.Infrastructure.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("TournamentId", "Id");
+
+                    b.HasIndex("Status", "AppealsClosed", "AppealsDueUnixMs");
+
+                    b.HasIndex("Status", "SolutionsClosed", "SolutionsDueUnixMs");
 
                     b.ToTable("games", (string)null);
                 });
@@ -319,6 +335,30 @@ namespace MathTournament.TournamentService.Infrastructure.Migrations
                     b.HasIndex("Destination", "SentAt", "DeadLetteredAt", "NextAttemptUnixMs");
 
                     b.ToTable("outbox", (string)null);
+                });
+
+            modelBuilder.Entity("MathTournament.TournamentService.Infrastructure.TournamentOutcome", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GameKey")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("Applied")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("EventId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "GameKey");
+
+                    b.ToTable("tournament_outcomes", (string)null);
                 });
 
             modelBuilder.Entity("MathTournament.TournamentService.Domain.FormModifier", b =>

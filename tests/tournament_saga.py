@@ -29,7 +29,7 @@ class IntegrationProbe(ThreadingHTTPServer):
 
     def accept(self, peer, message):
         kind = message["type"]
-        attempt = message["data"].get("attemptId")
+        attempt = message["data"].get("attemptId") if isinstance(message["data"], dict) else None
         with self.lock:
             status = 202
             if kind == "ReserveScoreboard" and not self.failed_reserve:
@@ -80,8 +80,7 @@ def wait_for(get, condition, label):
     raise AssertionError(f"Timed out waiting for {label}. Last value: {value!r}")
 
 
-def exercise(dotnet, assembly, scratch, probe, replies):
-    tokens = {name: secrets.token_hex(32) for name in ("owner", "captain-a", "captain-b")}
+def tournament_environment(scratch, probe, replies, tokens):
     environment = {
         key: value for key, value in os.environ.items()
         if not key.lower().startswith(("tournamentauth__", "tournamentintegration__"))
@@ -102,6 +101,12 @@ def exercise(dotnet, assembly, scratch, probe, replies):
         if peer in replies:
             environment[f"{key}__ReplyToken"] = replies[peer]
 
+    return environment
+
+
+def exercise(dotnet, assembly, scratch, probe, replies):
+    tokens = {name: secrets.token_hex(32) for name in ("owner", "captain-a", "captain-b")}
+    environment = tournament_environment(scratch, probe, replies, tokens)
     cup = "/tournaments/cup"
     first_game = cup + "/games/g1"
     owner = tokens["owner"]

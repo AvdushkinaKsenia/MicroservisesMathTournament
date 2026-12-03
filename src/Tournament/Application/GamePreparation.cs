@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using MathTournament.Contracts;
 using MathTournament.TournamentService.Domain;
@@ -8,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 namespace MathTournament.TournamentService.Application;
 
 internal sealed class GamePreparation(
-    TournamentDb db, WriteTransaction writes, TournamentOutbox outbox,
+    TournamentDb db, WriteTransaction writes, TournamentInbox inbox, TournamentOutbox outbox,
     IntegrationPeers peers, TimeProvider clock, IConfiguration configuration)
 {
     internal void Begin(Tournament tournament, string gameId)
@@ -38,7 +37,7 @@ internal sealed class GamePreparation(
             new ReserveScoreboard(attempt.Id, attempt.Deadline(), TeamIds(tournament), TaskIds(game)), attempt.Id, version: 2);
     }
 
-    internal Task<bool> Receive(EventEnvelope<JsonElement> message, string authorization, CancellationToken ct)
+    internal Task Receive(EventEnvelope<JsonElement> message, string authorization, CancellationToken ct)
     {
         var (resource, kind) = Decode(message.Type);
         var destination = resource == PreparationResource.Scoreboard ? IntegrationPeers.Scores : IntegrationPeers.Forms;
@@ -49,26 +48,13 @@ internal sealed class GamePreparation(
             message.CorrelationId == message.TournamentId && message.OccurredAt != default,
             "invalid_preparation_envelope", 400);
         var reply = ReadReply(message.Data);
-        var fingerprint = Convert.ToHexString(SHA256.HashData(
-            JsonSerializer.SerializeToUtf8Bytes(message, TournamentCommands.Json)));
-
-        return writes.Run(async () =>
+        return inbox.Receive(message, async () =>
         {
-            var receipt = await db.Inbox.FindAsync([message.Id], ct);
-            if (receipt is not null)
-            {
-                Rules.Ensure(receipt.Fingerprint == fingerprint, "event_id_payload_conflict");
-                return true;
-            }
-
             var tournament = await db.Aggregates.SingleOrDefaultAsync(item => item.Id == message.TournamentId, ct);
             var game = tournament?.Games.SingleOrDefault(item => item.Id == message.GameId);
             var attempt = game?.CurrentAttempt();
             if (tournament is not null && game is not null && attempt?.Id == reply.AttemptId)
                 Apply(tournament, game, attempt, resource, kind, message.Id);
-
-            db.Inbox.Add(new InboxMessage(message.Id, fingerprint));
-            return true;
         }, ct);
     }
 

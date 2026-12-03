@@ -39,11 +39,11 @@ internal sealed class IntegrationPeers
             peers.Add(Simulator, forms);
         }
 
-        var scoresHash = Find(Scores)?.ReplyTokenHash;
-        var formsHash = Find(Forms)?.ReplyTokenHash;
-        if (scoresHash is not null && formsHash is not null &&
-            CryptographicOperations.FixedTimeEquals(scoresHash, formsHash))
-            throw new InvalidOperationException("Scores and forms need distinct reply tokens.");
+        var replyCredentials = peers.Values.DistinctBy(peer => peer.Destination)
+            .Where(peer => peer.ReplyTokenHash is not null)
+            .Select(peer => Convert.ToHexString(peer.ReplyTokenHash!)).ToArray();
+        if (replyCredentials.Distinct(StringComparer.Ordinal).Count() != replyCredentials.Length)
+            throw new InvalidOperationException("Integration participants need distinct reply tokens.");
 
         void Add(string destination, bool requiresReply)
         {
@@ -52,14 +52,15 @@ internal sealed class IntegrationPeers
             var outgoing = peer["OutgoingToken"];
             var reply = peer["ReplyToken"];
             var producer = peer["Producer"] ?? destination;
+            var acceptsReplies = requiresReply || reply is not null;
             if (!Uri.TryCreate(peer["Endpoint"], UriKind.Absolute, out var endpoint) ||
                 !(endpoint.Scheme == "https" || endpoint.Scheme == "http" && endpoint.IsLoopback) ||
                 endpoint.UserInfo.Length != 0 || !Domain.Rules.Id(producer) ||
-                !ValidToken(outgoing) || requiresReply && !ValidToken(reply))
+                !ValidToken(outgoing) || acceptsReplies && !ValidToken(reply))
                 throw new InvalidOperationException($"Invalid Tournament integration configuration for {destination}.");
 
             peers.Add(destination, new IntegrationPeer(destination, producer, endpoint,
-                outgoing!, requiresReply ? TournamentIdentity.Hash(reply!) : null));
+                outgoing!, acceptsReplies ? TournamentIdentity.Hash(reply!) : null));
         }
     }
 

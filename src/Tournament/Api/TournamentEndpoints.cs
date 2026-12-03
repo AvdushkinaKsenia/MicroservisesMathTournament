@@ -27,9 +27,13 @@ internal static class TournamentEndpoints
         }).RequireAuthorization().RequireRateLimiting("tournament");
 
         app.MapPost("/internal/events", async (EventEnvelope<JsonElement> message, HttpContext http,
-            GamePreparation preparation, CancellationToken ct) =>
+            GamePreparation preparation, TournamentProgress progress, CancellationToken ct) =>
         {
-            await preparation.Receive(message, http.Request.Headers.Authorization.ToString(), ct);
+            var authorization = http.Request.Headers.Authorization.ToString();
+            if (message.Type is TournamentResultMessage.GameFinalized or TournamentResultMessage.WinnerDetermined)
+                await progress.Receive(message, authorization, ct);
+            else
+                await preparation.Receive(message, authorization, ct);
             return Results.Accepted();
         }).WithTags("Integration").Produces(202);
 
@@ -99,7 +103,7 @@ internal static class TournamentEndpoints
                 Games = item.Games.OrderBy(game => game.Position).Select(game => new
                 {
                     game.Id, game.Type, Status = game.Status.ToString(),
-                    PreparationStatus = game.CurrentAttempt()?.Status(), game.SolutionsDue, game.AppealsDue
+                    PreparationStatus = game.CurrentAttempt()?.Status(), game.SolutionsDue, game.AppealsDue, game.SolutionsClosed, game.AppealsClosed
                 }),
                 Teams = item.Teams.Select(team => new { team.Id, team.Name })
             });
@@ -114,7 +118,7 @@ internal static class TournamentEndpoints
                 Status = game.Status.ToString(),
                 PreparationStatus = game.CurrentAttempt()?.Status(),
                 PreparationFailure = game.CurrentAttempt()?.Failure,
-                game.SolutionsDue, game.AppealsDue,
+                game.SolutionsDue, game.AppealsDue, game.SolutionsClosed, game.AppealsClosed,
                 Config = new
                 {
                     game.Id, game.Type, game.SolutionSeconds, game.AppealSeconds,
@@ -147,7 +151,7 @@ internal static class TournamentEndpoints
             Failure = attempt?.Failure,
             ScoreboardReleased = attempt?.ScoreboardReleased ?? false,
             FormsReleased = attempt?.FormsReleased ?? false,
-            game.SolutionsDue, game.AppealsDue
+            game.SolutionsDue, game.AppealsDue, game.SolutionsClosed, game.AppealsClosed
         });
     }
 
