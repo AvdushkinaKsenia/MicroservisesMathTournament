@@ -97,6 +97,19 @@ def exercise(assembly, dotnet, scratch):
     try:
         with log_path.open("wb") as log:
             process, base = launch(dotnet, assembly, scratch, environment, log)
+            with urlopen(base, timeout=10) as page:
+                assert 'text/html' in page.headers["Content-Type"]
+                assert '/app.js' in page.read().decode()
+            for asset in ("/app.js", "/ui.js", "/forms.js", "/styles.css"):
+                with urlopen(base + asset, timeout=10) as response:
+                    assert response.status == 200 and response.read()
+            expect(base, 401, "GET", "/session")
+            expect(base, 401, "GET", "/session", token=secrets.token_hex(32))
+            assert expect(base, 200, "GET", "/session", token=tokens["owner"]) == {
+                "id": "owner", "role": "Organizer"}
+            assert expect(base, 200, "GET", "/session", token=tokens["captain-a"]) == {
+                "id": "captain-a", "role": "Captain"}
+
             tournament = {
                 "id": "cup", "name": "Math Cup", "starts": "2027-01-01T10:00:00Z",
                 "ends": "2027-01-01T14:00:00Z", "regulation": "Original rules",

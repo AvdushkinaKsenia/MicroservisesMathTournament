@@ -7,7 +7,11 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
-var builder = WebApplication.CreateBuilder(args);
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    WebRootPath = Path.Combine(AppContext.BaseDirectory, "wwwroot")
+});
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 128 * 1024);
 builder.Services.AddDbContext<TournamentDb>(options => options
     .UseSqlite(builder.Configuration.GetConnectionString("Tournament") ?? "Data Source=tournament.db;Default Timeout=5",
@@ -51,6 +55,8 @@ app.UseExceptionHandler(error => error.Run(async context =>
         ? known.Message
         : context.Response.StatusCode >= 500 ? "internal_error" : "invalid_request"));
 }));
+app.UseDefaultFiles();
+app.UseStaticFiles();
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseRateLimiter();
