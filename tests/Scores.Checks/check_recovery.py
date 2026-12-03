@@ -82,4 +82,36 @@ with running() as (host, peer):
     assert host.game(tournament=tid)["ready"]
     assert host.query("select status from inbox where id=?", original["id"]) == [("Resolved",)]
 
+    tid = "conflicting-verdicts"
+    seed(host, tid)
+    first = verdict("judge", tid)
+    alias = verdict("judge", tid)
+    correction = verdict("judge", tid)
+    correction["data"]["outcome"] = "Incorrect"
+    for item in (first, alias, correction, seal(alias["id"], tid)):
+        host.send(item)
+    assert host.game(tournament=tid)["cells"]["a"]["task"]["points"] == 17.5
+    correction_path = "/internal/quarantine/" + correction["id"] + "/resolve"
+    selected = command("Checking confirmed the corrected primary verdict", decision="adopt-verdict")
+    assert host.request(correction_path, selected, "operator")[0] == 204
+    assert host.request(correction_path, selected, "operator")[0] == 204
+    assert host.game(tournament=tid)["cells"]["a"]["task"]["points"] == 5
+    assert not host.game(tournament=tid)["ready"]
+    assert host.query("select status from inbox where id=?", alias["id"]) == [("Resolved",)]
+
+    host.stop()
+    host.start()
+    assert not host.game(tournament=tid)["ready"]
+    late_repeat = verdict("judge", tid)
+    host.send(late_repeat)
+    assert host.query("select status from inbox where id=?", late_repeat["id"]) == [("Ignored",)]
+    new_seal = seal(correction["id"], tid)
+    host.send(new_seal)
+    new_path = "/internal/quarantine/" + new_seal["id"] + "/resolve"
+    assert host.request(new_path, command("Checking corrected the verdict manifest", decision="adopt-manifest"),
+                        "operator")[0] == 204
+    delivered = wait(lambda: peer.received(type="ScoresReady", tournamentId=tid))
+    assert delivered[0][0]["data"] == dict(rows=[dict(teamId="a", score=5), dict(teamId="b", score=0)],
+                                           appliedVerdicts=[correction["id"]])
+
 print("PASS: operator-only quarantine and DLQ recovery, manifest correction, persisted audit and immutable retry")

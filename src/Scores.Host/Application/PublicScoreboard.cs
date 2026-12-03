@@ -1,4 +1,3 @@
-using System.Text.Json;
 using MathTournament.Contracts;
 
 namespace Scores.Host;
@@ -16,26 +15,15 @@ internal sealed record ScoreboardSnapshot(PublicScoreboard Board, string Json);
 
 internal static class ScoreboardProjection
 {
-    internal static ScoreboardSnapshot? Store(ScoreContext context)
+    internal static PublicScoreboard Create(IScoreContext context, long version)
     {
-        if (context.Tournament is not { } row || context.Projection is not { } tournament)
-            return null;
-
+        var aggregate = context.Tournament!;
+        var tournament = aggregate.Projection;
         var teams = tournament.Teams.OrderBy(x => x.Id, StringComparer.Ordinal).ToArray();
         var games = tournament.GameIds.Select(id => BuildGame(context.Game(id), id, teams)).ToArray();
-        var standings = row.Completed && row.Standings is not null
-            ? JsonSerializer.Deserialize<Standing[]>(row.Standings, EventProtocol.Json)!
-                .OrderBy(x => x.Place).ThenBy(x => x.TeamId, StringComparer.Ordinal).ToArray()
-            : null;
-        var board = new PublicScoreboard(row.Id, tournament.Name, row.SnapshotVersion, teams, games, row.Completed,
+        var standings = aggregate.Standings?.OrderBy(x => x.Place).ThenBy(x => x.TeamId, StringComparer.Ordinal).ToArray();
+        return new PublicScoreboard(aggregate.Id, tournament.Name, version, teams, games, aggregate.Completed,
             standings, standings?.Where(x => x.Place == 1).Select(x => x.TeamId).ToArray());
-
-        if (JsonSerializer.Serialize(board, EventProtocol.Json) == row.SnapshotJson)
-            return null;
-
-        board = board with { Version = ++row.SnapshotVersion };
-        row.SnapshotJson = JsonSerializer.Serialize(board, EventProtocol.Json);
-        return new(board, row.SnapshotJson);
     }
 
     private static GameScoresView BuildGame(GameScoreState game, string gameId, IReadOnlyList<PublicTeam> teams)

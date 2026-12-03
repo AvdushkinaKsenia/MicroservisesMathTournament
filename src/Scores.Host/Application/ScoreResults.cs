@@ -7,7 +7,7 @@ internal static class ScoreResults
 {
     internal static bool IsResult(string type) => type is TournamentResultMessage.GameFinalized or TournamentResultMessage.WinnerDetermined;
 
-    internal static Application Apply(ScoreContext context, EventEnvelope<JsonElement> message)
+    internal static Application Apply(IScoreContext context, EventEnvelope<JsonElement> message)
     {
         var projection = context.Projection;
         if (projection is null)
@@ -37,15 +37,14 @@ internal static class ScoreResults
             return Application.Pending;
 
         var tournament = context.Tournament!;
-        if (tournament.Standings is not null)
+        if (tournament.Standings is { } stored)
         {
-            var stored = JsonSerializer.Deserialize<Standing[]>(tournament.Standings, EventProtocol.Json)!;
             return rows.SequenceEqual(stored) ? Application.Applied : Application.Quarantine("official_winner_conflict", false);
         }
         if (!rows.Any(row => row.Place == 1) ||
             rows.Any(row => row.Score != games.Sum(game => (decimal)game.Official!.Single(x => x.TeamId == row.TeamId).Points)))
             return Application.Quarantine("official_total_mismatch", false);
-        tournament.Standings = JsonSerializer.Serialize(rows, EventProtocol.Json);
+        tournament.Standings = rows;
         tournament.Completed = true;
         return Application.Applied;
     }

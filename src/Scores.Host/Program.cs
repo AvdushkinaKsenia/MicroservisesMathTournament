@@ -11,6 +11,7 @@ builder.Services.AddOpenApi();
 builder.Services.AddSingleton<ScoreWrites>();
 builder.Services.AddSingleton<ScoreboardFeed>();
 builder.Services.AddSingleton<ScoreInbox>();
+builder.Services.AddSingleton<IScoreOperations, SqliteScoreOperations>();
 builder.Services.AddHttpClient("outbox", client => client.Timeout = TimeSpan.FromSeconds(3))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHostedService<ScoreOutbox>();

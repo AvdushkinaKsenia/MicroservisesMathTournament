@@ -8,7 +8,7 @@ internal static class ScoreFacts
     internal static bool IsFact(string type) => type is ScoresMessage.SolutionBound or ScoresMessage.VerdictRecorded
         or ScoresMessage.TeamSealed or ScoresMessage.ChecksSealed;
 
-    internal static Application Apply(ScoreContext context, GameScoreState game, EventEnvelope<JsonElement> message)
+    internal static Application Apply(IScoreContext context, GameScoreState game, EventEnvelope<JsonElement> message)
     {
         if (game.Started is null)
             return Application.Pending;
@@ -41,20 +41,18 @@ internal static class ScoreFacts
         return Application.Applied;
     }
 
-    private static Application Verdict(ScoreContext context, GameScoreState game, EventEnvelope<JsonElement> message,
+    private static Application Verdict(IScoreContext context, GameScoreState game, EventEnvelope<JsonElement> message,
         CheckingVerdict verdict)
     {
         var tournament = context.Projection!;
-        var authorized = verdict.Authority == "Senior" ? verdict.JuryId == tournament.SeniorJuryId
-            : tournament.JuryIds.Contains(verdict.JuryId, StringComparer.Ordinal);
-        if (!authorized)
+        if (!ScoringRules.IsAuthorized(tournament, verdict))
             return Conflict(game, "jury_authority_invalid");
 
         var revisions = game.Verdicts.GetValueOrDefault(verdict.AnonymousId);
         if (revisions is not null && revisions.TryGetValue(verdict.Revision, out var prior))
         {
             if (prior.Value != verdict)
-                return Conflict(game, "verdict_conflict");
+                return context.WasSuperseded(message.GameId!, verdict) ? Application.Skip : Conflict(game, "verdict_conflict");
             if (!game.Ready)
                 game.VerdictAliases.Add(message.Id, prior.EventId);
             return Application.Applied;
@@ -93,13 +91,7 @@ internal static class ScoreFacts
         var rule = game.Started!.Tasks.Single(x => x.Id == binding.TaskId);
         var modifier = game.Started.Modifiers[binding.FormType];
         var tasks = game.Cells[binding.TeamId];
-        var points = verdict.Outcome switch
-        {
-            "Correct" or "AppealUpheld" => rule.Correct * modifier,
-            "Incorrect" => rule.Incorrect * modifier,
-            "AppealRejected" => tasks[binding.TaskId].Points,
-            _ => throw new InvalidOperationException("Unsupported verdict outcome.")
-        };
+        var points = ScoringRules.Points(rule, modifier, verdict.Outcome, tasks[binding.TaskId].Points);
         tasks[binding.TaskId] = new(verdict.Outcome, points);
         if (revisions is null)
             game.Verdicts.Add(verdict.AnonymousId, revisions = []);
@@ -134,7 +126,7 @@ internal static class ScoreFacts
         return Application.Applied;
     }
 
-    internal static bool CheckReady(ScoresDb db, ScoreContext context, string id, TimeProvider time)
+    internal static bool CheckReady(IScoreContext context, string id, TimeProvider time)
     {
         var game = context.Game(id);
         if (game.Ready || game.Started is null || !game.SolutionsClosed || !game.AppealsClosed ||
@@ -148,19 +140,52 @@ internal static class ScoreFacts
                 .SetEquals(game.Verdicts.Values.SelectMany(x => x.Values).Select(x => x.EventId)))
             return false;
 
-        if (context.Events.Any(x => (x.GameId == id || x.GameId is null) &&
-            (x.Status == InboxStatus.Quarantine && x.Blocking ||
-             x.Status == InboxStatus.Pending && !ScoreResults.IsResult(ScoreInbox.Read(x).Type))))
+        if (context.HasBlockingFacts(id))
             return false;
 
         var rows = game.Cells.OrderBy(x => x.Key, StringComparer.Ordinal)
             .Select(x => new TeamScore(x.Key, x.Value.Values.Sum(cell => cell.Points))).ToArray();
         var body = new ScoresReady(rows, game.ChecksManifest.Ids.Order(StringComparer.Ordinal).ToArray());
         game.Ready = true;
-        ScoreOutbox.Enqueue(db, "results", context.Tournament!.Id, id, game.ChecksManifest.EventId,
-            ScoresMessage.ScoresReady, ScoresMessage.ReadyVersion, body, time);
+        context.Send("results", ScoresMessage.ScoresReady, id, game.ChecksManifest.EventId,
+            ScoresMessage.ReadyVersion, body, time);
         return true;
     }
 
     internal static Application Conflict(GameScoreState game, string code) => Application.Quarantine(code, !game.Ready);
+
+    // The operator selects a conflicting fact already authenticated and received from checking.
+    // A manifest referencing replaced IDs must still be corrected by its own producer.
+    internal static IReadOnlyList<string> AdoptVerdict(IScoreContext context, string gameId, string transportId, CheckingVerdict candidate)
+    {
+        var game = context.Game(gameId);
+        if (game.Ready)
+            throw new ScoreRequestException(409, "score_snapshot_immutable");
+        if (context.Projection is not { } projection || !ScoringRules.IsAuthorized(projection, candidate) ||
+            !game.Bindings.TryGetValue(candidate.AnonymousId, out var binding) ||
+            !game.Verdicts.TryGetValue(candidate.AnonymousId, out var revisions) ||
+            !revisions.TryGetValue(candidate.Revision, out var previous) || previous.Value == candidate)
+            throw new ScoreRequestException(409, "verdict_replacement_not_applicable");
+
+        if (!ScoringRules.KeepsAppealValid(candidate, revisions.ContainsKey(2)))
+            throw new ScoreRequestException(409, "replacement_invalidates_applied_appeal");
+
+        var primary = candidate.Revision == 1 ? candidate : revisions[1].Value;
+        if (candidate.Revision == 2 && primary.Outcome != "Incorrect")
+            throw new ScoreRequestException(409, "appeal_requires_incorrect");
+
+        var aliases = game.VerdictAliases.Where(x => x.Value == previous.EventId).Select(x => x.Key).ToArray();
+        foreach (var id in aliases)
+            game.VerdictAliases.Remove(id);
+        game.VerdictAliases.Add(transportId, transportId);
+        revisions[candidate.Revision] = new(transportId, candidate);
+
+        var rule = game.Started!.Tasks.Single(x => x.Id == binding.TaskId);
+        var modifier = game.Started.Modifiers[binding.FormType];
+        var effective = revisions.GetValueOrDefault(2)?.Value ?? primary;
+        var primaryPoints = ScoringRules.Points(rule, modifier, primary.Outcome, 0);
+        var points = ScoringRules.Points(rule, modifier, effective.Outcome, primaryPoints);
+        game.Cells[binding.TeamId][binding.TaskId] = new(effective.Outcome, points);
+        return aliases;
+    }
 }

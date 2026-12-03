@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using MathTournament.Contracts;
 
@@ -18,20 +16,6 @@ internal static class EventProtocol
         RespectRequiredConstructorParameters = true,
         NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.Strict
     };
-
-    internal static string? Authenticate(HttpRequest request, ScoresOptions options)
-    {
-        foreach (var (producer, secret) in options.ProducerTokens)
-            if (Matches(request, secret))
-                return producer;
-        return null;
-    }
-
-    internal static bool Matches(HttpRequest request, string token) =>
-        request.Headers.Authorization.Count == 1 &&
-        CryptographicOperations.FixedTimeEquals(
-            Encoding.UTF8.GetBytes(request.Headers.Authorization.ToString()),
-            Encoding.UTF8.GetBytes("Bearer " + token));
 
     internal static void Validate(EventEnvelope<JsonElement> message, string producer)
     {

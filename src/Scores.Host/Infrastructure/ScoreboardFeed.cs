@@ -5,8 +5,6 @@ using Microsoft.Extensions.Caching.Memory;
 
 namespace Scores.Host;
 
-internal sealed record CacheCounters(long Hits, long Misses);
-
 internal sealed class ScoreboardFeed(IDbContextFactory<ScoresDb> factory, ScoreWrites writes, ScoresOptions options) : IDisposable
 {
     private readonly MemoryCache cache = new(new MemoryCacheOptions { SizeLimit = 32 });

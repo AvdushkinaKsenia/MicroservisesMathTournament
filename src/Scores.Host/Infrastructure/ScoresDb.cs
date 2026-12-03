@@ -20,15 +20,30 @@ internal sealed class ScoresDb(DbContextOptions<ScoresDb> options) : DbContext(o
         model.Entity<OutboxRecord>().ToTable("outbox").HasKey(x => x.Id);
         model.Entity<OutboxRecord>().HasIndex(x => new { x.Status, x.NextAttemptMs, x.Destination });
         model.Entity<OperatorAudit>().ToTable("operator_audit").HasKey(x => x.CommandId);
+        model.Entity<TeamRow>().ToTable("tournament_teams").HasKey(x => new { x.TournamentId, x.TeamId });
+        model.Entity<JuryRow>().ToTable("tournament_jury").HasKey(x => new { x.TournamentId, x.JuryId });
+        model.Entity<FinalRow>().ToTable("tournament_standings").HasKey(x => new { x.TournamentId, x.TeamId });
+        model.Entity<RuleRow>().ToTable("game_task_rules").HasKey(x => new { x.TournamentId, x.GameId, x.TaskId });
+        model.Entity<ModifierRow>().ToTable("game_modifiers").HasKey(x => new { x.TournamentId, x.GameId, x.FormType });
+        model.Entity<AttemptRow>().ToTable("scoreboard_reservations").HasKey(x => new { x.TournamentId, x.GameId, x.AttemptId });
+        model.Entity<AttemptItemRow>().ToTable("scoreboard_reservation_items").HasKey(x => new { x.TournamentId, x.GameId, x.AttemptId, x.Kind, x.Value });
+        model.Entity<CellRow>().ToTable("score_cells").HasKey(x => new { x.TournamentId, x.GameId, x.TeamId, x.TaskId });
+        model.Entity<BindingRow>().ToTable("solution_bindings").HasKey(x => new { x.TournamentId, x.GameId, x.AnonymousId });
+        model.Entity<BindingRow>().HasIndex(x => new { x.TournamentId, x.GameId, x.TeamId, x.TaskId }).IsUnique();
+        model.Entity<VerdictRow>().ToTable("verdicts").HasKey(x => new { x.TournamentId, x.GameId, x.AnonymousId, x.Revision });
+        model.Entity<AliasRow>().ToTable("verdict_aliases").HasKey(x => new { x.TournamentId, x.GameId, x.EventId });
+        model.Entity<ManifestRow>().ToTable("manifests").HasKey(x => new { x.TournamentId, x.GameId, x.Kind });
+        model.Entity<ManifestItemRow>().ToTable("manifest_items").HasKey(x => new { x.TournamentId, x.GameId, x.Kind, x.Value });
+        model.Entity<GameFinalRow>().ToTable("game_standings").HasKey(x => new { x.TournamentId, x.GameId, x.TeamId });
     }
 }
 
 internal sealed class TournamentRecord
 {
     public required string Id { get; init; }
-    public required string Projection { get; init; }
+    public required string Name { get; init; }
+    public required string SeniorJuryId { get; init; }
     public bool Completed { get; set; }
-    public string? Standings { get; set; }
     public long SnapshotVersion { get; set; }
     public string? SnapshotJson { get; set; }
 }
@@ -37,7 +52,14 @@ internal sealed class GameRecord
 {
     public required string TournamentId { get; init; }
     public required string GameId { get; init; }
-    public string State { get; set; } = "{}";
+    public int? Position { get; set; }
+    public string? AttemptId { get; set; }
+    public DateTimeOffset? SolutionsDue { get; set; }
+    public DateTimeOffset? AppealsDue { get; set; }
+    public bool SolutionsClosed { get; set; }
+    public bool AppealsClosed { get; set; }
+    public bool Ready { get; set; }
+    public bool HasOfficial { get; set; }
 }
 
 internal sealed class InboxRecord

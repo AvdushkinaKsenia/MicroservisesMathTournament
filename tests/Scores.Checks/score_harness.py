@@ -46,12 +46,19 @@ class Peer(ThreadingHTTPServer):
         self.failure = {}
         self.lock = threading.Lock()
         self.token = ""
+        self.producer_tokens = {}
+        self.blocked_producers = set()
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def received(self, **fields):
         with self.lock:
             return [(body, status) for body, status in self.messages
                     if all(body.get(k) == v for k, v in fields.items())]
+
+    def handle_error(self, request, client_address):
+        import sys
+        if not isinstance(sys.exc_info()[1], ConnectionResetError):
+            super().handle_error(request, client_address)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -60,7 +67,10 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.lock:
             failures = self.server.failure.get(self.path, [])
             status = failures.pop(0) if failures else 202
-            if self.headers.get("Authorization") != "Bearer " + self.server.token:
+            if content.get("producer") in self.server.blocked_producers:
+                status = 503
+            token = self.server.producer_tokens.get(content.get("producer"), self.server.token)
+            if self.headers.get("Authorization") != "Bearer " + token:
                 status = 403
             self.server.messages.append((content, status))
         if status is None:
@@ -88,7 +98,7 @@ class Host:
             self.port = test_socket.getsockname()[1]
         self.url = f"http://127.0.0.1:{self.port}"
 
-    def start(self):
+    def start(self, tournament_url=None, results_url=None):
         env = os.environ.copy()
         env.update({
             "Urls": self.url,
@@ -97,8 +107,8 @@ class Host:
             "Scores__OperatorToken": self.tokens["operator"],
             "Scores__MaxSseConnections": "4",
             "Scores__MaxSsePerTournament": "2",
-            "Scores__TournamentEvents": f"http://127.0.0.1:{self.peer.server_port}/tournament",
-            "Scores__ResultsEvents": f"http://127.0.0.1:{self.peer.server_port}/results",
+            "Scores__TournamentEvents": tournament_url or f"http://127.0.0.1:{self.peer.server_port}/tournament",
+            "Scores__ResultsEvents": results_url or f"http://127.0.0.1:{self.peer.server_port}/results",
         })
         for role in ("tournament", "team", "checking", "results"):
             env["Scores__ProducerTokens__" + role] = self.tokens[role]
@@ -154,7 +164,18 @@ class Host:
             return db.execute(sql, args).fetchall()
 
     def game(self, game="g1", tournament="cup"):
-        return json.loads(self.query("select state from games where tournamentId=? and gameId=?", tournament, game)[0][0])
+        scope = (tournament, game)
+        attempt, solutions, appeals, ready = self.query(
+            "select AttemptId, SolutionsClosed, AppealsClosed, Ready from games where TournamentId=? and GameId=?",
+            *scope)[0]
+        attempts = dict(self.query(
+            "select AttemptId, Status from scoreboard_reservations where TournamentId=? and GameId=?", *scope))
+        cells = {}
+        for team, task, status, points in self.query(
+                "select TeamId, TaskId, Status, Points from score_cells where TournamentId=? and GameId=?", *scope):
+            cells.setdefault(team, {})[task] = dict(status=status, points=float(points))
+        return dict(started=attempt, solutionsClosed=solutions, appealsClosed=appeals, ready=ready,
+                    attempts={key: dict(status=value) for key, value in attempts.items()}, cells=cells)
 
     def stream(self, path):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)

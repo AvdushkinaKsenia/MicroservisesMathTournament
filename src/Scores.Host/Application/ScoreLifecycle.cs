@@ -3,17 +3,18 @@ using MathTournament.Contracts;
 
 namespace Scores.Host;
 
-internal readonly record struct Application(bool Waiting, string? Conflict = null, bool Blocking = true)
+internal readonly record struct Application(bool Waiting, string? Conflict = null, bool Blocking = true, bool Ignored = false)
 {
     internal static readonly Application Applied = new(false);
     internal static readonly Application Pending = new(true);
+    internal static readonly Application Skip = new(false, Ignored: true);
     internal static Application Quarantine(string code, bool blocking = true) => new(false, code, blocking);
 }
 
 internal static class ScoreLifecycle
 {
     internal static Application Apply(
-        ScoresDb db, ScoreContext context, EventEnvelope<JsonElement> message, TimeProvider time)
+        IScoreContext context, EventEnvelope<JsonElement> message, TimeProvider time)
     {
         if (message.Type == TournamentStartedForScores.MessageType)
         {
@@ -23,12 +24,7 @@ internal static class ScoreLifecycle
                     ? Application.Applied
                     : Application.Quarantine("tournament_projection_conflict");
 
-            context.Tournament = new TournamentRecord
-            {
-                Id = message.TournamentId,
-                Projection = JsonSerializer.Serialize(projection, EventProtocol.Json)
-            };
-            db.Tournaments.Add(context.Tournament);
+            context.Tournament = new ScoreTournament(message.TournamentId, projection);
             return Application.Applied;
         }
 
@@ -47,13 +43,13 @@ internal static class ScoreLifecycle
         switch (message.Type)
         {
             case PreparationMessage.ReserveScoreboard:
-                return Reserve(db, message, tournament!, game, time);
+                return Reserve(context, message, tournament!, game, time);
             case PreparationMessage.ReleaseScoreboard:
                 var id = EventProtocol.Body<ReleaseReservation>(message).AttemptId;
                 if (game.Started?.AttemptId == id)
                     return Application.Quarantine("active_reservation_cannot_be_released", false);
                 game.Attempts[id] = new("Released", null);
-                Reply(db, message, PreparationMessage.ScoreboardReleased, id, null, time);
+                Reply(context, message, PreparationMessage.ScoreboardReleased, id, null, time);
                 return Application.Applied;
             case GameStartedForScores.MessageType:
                 return Start(message, tournament!, game);
@@ -66,7 +62,7 @@ internal static class ScoreLifecycle
         }
     }
 
-    private static Application Reserve(ScoresDb db, EventEnvelope<JsonElement> message,
+    private static Application Reserve(IScoreContext context, EventEnvelope<JsonElement> message,
         TournamentStartedForScores tournament, GameScoreState game, TimeProvider time)
     {
         var request = EventProtocol.Body<ReserveScoreboard>(message);
@@ -81,7 +77,7 @@ internal static class ScoreLifecycle
             var reply = previous.Status == "Rejected"
                 ? PreparationMessage.ScoreboardPreparationRejected
                 : PreparationMessage.ScoreboardReserved;
-            Reply(db, message, reply, request.AttemptId, previous.Reason, time);
+            Reply(context, message, reply, request.AttemptId, previous.Reason, time);
             return Application.Applied;
         }
 
@@ -96,7 +92,7 @@ internal static class ScoreLifecycle
             return Application.Pending; // An earlier attempt may be awaiting a reordered release.
 
         game.Attempts.Add(request.AttemptId, new(reason is null ? "Reserved" : "Rejected", request, reason));
-        Reply(db, message, reason is null ? PreparationMessage.ScoreboardReserved : PreparationMessage.ScoreboardPreparationRejected,
+        Reply(context, message, reason is null ? PreparationMessage.ScoreboardReserved : PreparationMessage.ScoreboardPreparationRejected,
             request.AttemptId, reason, time);
         return Application.Applied;
     }
@@ -153,7 +149,7 @@ internal static class ScoreLifecycle
         left.GameIds.SequenceEqual(right.GameIds, StringComparer.Ordinal) &&
         SameSet(left.JuryIds, right.JuryIds) && left.Teams.ToHashSet().SetEquals(right.Teams);
 
-    private static void Reply(ScoresDb db, EventEnvelope<JsonElement> cause, string type, string attempt, string? reason, TimeProvider time) =>
-        ScoreOutbox.Enqueue(db, "tournament", cause.TournamentId, cause.GameId, cause.Id, type, 1,
+    private static void Reply(IScoreContext context, EventEnvelope<JsonElement> cause, string type, string attempt, string? reason, TimeProvider time) =>
+        context.Send("tournament", type, cause.GameId, cause.Id, 1,
             new PreparationReply(attempt, reason), time);
 }

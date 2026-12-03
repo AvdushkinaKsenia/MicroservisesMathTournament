@@ -17,6 +17,178 @@ namespace Scores.Host.Migrations
 #pragma warning disable 612, 618
             modelBuilder.HasAnnotation("ProductVersion", "10.0.15");
 
+            modelBuilder.Entity("Scores.Host.AliasRow", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GameId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("EventId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CanonicalId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "GameId", "EventId");
+
+                    b.ToTable("verdict_aliases", (string)null);
+                });
+
+            modelBuilder.Entity("Scores.Host.AttemptItemRow", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GameId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AttemptId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Kind")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Value")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "GameId", "AttemptId", "Kind", "Value");
+
+                    b.ToTable("scoreboard_reservation_items", (string)null);
+                });
+
+            modelBuilder.Entity("Scores.Host.AttemptRow", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GameId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AttemptId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset?>("Deadline")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Reason")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "GameId", "AttemptId");
+
+                    b.ToTable("scoreboard_reservations", (string)null);
+                });
+
+            modelBuilder.Entity("Scores.Host.BindingRow", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GameId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AnonymousId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("FormType")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TaskId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TeamId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "GameId", "AnonymousId");
+
+                    b.HasIndex("TournamentId", "GameId", "TeamId", "TaskId")
+                        .IsUnique();
+
+                    b.ToTable("solution_bindings", (string)null);
+                });
+
+            modelBuilder.Entity("Scores.Host.CellRow", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GameId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TeamId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TaskId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal>("Points")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "GameId", "TeamId", "TaskId");
+
+                    b.ToTable("score_cells", (string)null);
+                });
+
+            modelBuilder.Entity("Scores.Host.FinalRow", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TeamId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Place")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Points")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<decimal>("Score")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "TeamId");
+
+                    b.ToTable("tournament_standings", (string)null);
+                });
+
+            modelBuilder.Entity("Scores.Host.GameFinalRow", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GameId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TeamId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Place")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Points")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<decimal>("Score")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "GameId", "TeamId");
+
+                    b.ToTable("game_standings", (string)null);
+                });
+
             modelBuilder.Entity("Scores.Host.GameRecord", b =>
                 {
                     b.Property<string>("TournamentId")
@@ -25,8 +197,28 @@ namespace Scores.Host.Migrations
                     b.Property<string>("GameId")
                         .HasColumnType("TEXT");
 
-                    b.Property<string>("State")
-                        .IsRequired()
+                    b.Property<bool>("AppealsClosed")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTimeOffset?>("AppealsDue")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AttemptId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("HasOfficial")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("Position")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("Ready")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("SolutionsClosed")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTimeOffset?>("SolutionsDue")
                         .HasColumnType("TEXT");
 
                     b.HasKey("TournamentId", "GameId");
@@ -65,6 +257,77 @@ namespace Scores.Host.Migrations
                     b.HasIndex("TournamentId", "Status", "GameId");
 
                     b.ToTable("inbox", (string)null);
+                });
+
+            modelBuilder.Entity("Scores.Host.JuryRow", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("JuryId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "JuryId");
+
+                    b.ToTable("tournament_jury", (string)null);
+                });
+
+            modelBuilder.Entity("Scores.Host.ManifestItemRow", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GameId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Kind")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Value")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "GameId", "Kind", "Value");
+
+                    b.ToTable("manifest_items", (string)null);
+                });
+
+            modelBuilder.Entity("Scores.Host.ManifestRow", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GameId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Kind")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("EventId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "GameId", "Kind");
+
+                    b.ToTable("manifests", (string)null);
+                });
+
+            modelBuilder.Entity("Scores.Host.ModifierRow", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GameId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("FormType")
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal>("Factor")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "GameId", "FormType");
+
+                    b.ToTable("game_modifiers", (string)null);
                 });
 
             modelBuilder.Entity("Scores.Host.OperatorAudit", b =>
@@ -132,6 +395,48 @@ namespace Scores.Host.Migrations
                     b.ToTable("outbox", (string)null);
                 });
 
+            modelBuilder.Entity("Scores.Host.RuleRow", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GameId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TaskId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal>("Correct")
+                        .HasColumnType("TEXT");
+
+                    b.Property<decimal>("Incorrect")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("TournamentId", "GameId", "TaskId");
+
+                    b.ToTable("game_task_rules", (string)null);
+                });
+
+            modelBuilder.Entity("Scores.Host.TeamRow", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TeamId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "TeamId");
+
+                    b.ToTable("tournament_teams", (string)null);
+                });
+
             modelBuilder.Entity("Scores.Host.TournamentRecord", b =>
                 {
                     b.Property<string>("Id")
@@ -140,7 +445,11 @@ namespace Scores.Host.Migrations
                     b.Property<bool>("Completed")
                         .HasColumnType("INTEGER");
 
-                    b.Property<string>("Projection")
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SeniorJuryId")
                         .IsRequired()
                         .HasColumnType("TEXT");
 
@@ -150,12 +459,44 @@ namespace Scores.Host.Migrations
                     b.Property<long>("SnapshotVersion")
                         .HasColumnType("INTEGER");
 
-                    b.Property<string>("Standings")
-                        .HasColumnType("TEXT");
-
                     b.HasKey("Id");
 
                     b.ToTable("tournaments", (string)null);
+                });
+
+            modelBuilder.Entity("Scores.Host.VerdictRow", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GameId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AnonymousId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Authority")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("EventId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("JuryId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Outcome")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "GameId", "AnonymousId", "Revision");
+
+                    b.ToTable("verdicts", (string)null);
                 });
 #pragma warning restore 612, 618
         }
