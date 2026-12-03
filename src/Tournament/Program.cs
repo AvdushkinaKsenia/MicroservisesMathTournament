@@ -19,6 +19,9 @@ builder.Services.AddDbContext<TournamentDb>(options => options
 builder.Services.AddScoped<WriteTransaction>();
 builder.Services.AddScoped<TournamentCommands>();
 builder.Services.AddScoped<GamePreparation>();
+builder.Services.AddScoped<TournamentProgress>();
+builder.Services.AddScoped<TournamentInbox>();
+builder.Services.AddHostedService<GameWindowWorker>();
 builder.Services.AddScoped<TournamentOutbox>();
 builder.Services.AddSingleton<IntegrationPeers>();
 builder.Services.AddHostedService<PreparationTimeoutWorker>();

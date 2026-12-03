@@ -1,6 +1,6 @@
 namespace MathTournament.TournamentService.Domain;
 
-internal enum TournamentStatus { Draft, Registration, Running }
+internal enum TournamentStatus { Draft, Registration, Running, Completed }
 
 internal sealed class Tournament
 {
@@ -92,6 +92,15 @@ internal sealed class Tournament
         Rules.Ensure(Teams.Count >= 2 && Games.Count > 0, "two_teams_and_games_required");
         Status = TournamentStatus.Running;
     }
+
+    internal bool TryComplete()
+    {
+        if (Status != TournamentStatus.Running || Games.Count == 0 || Games.Any(game => game.Status != GameStatus.Completed))
+            return false;
+
+        Status = TournamentStatus.Completed;
+        return true;
+    }
 }
 
 internal sealed class JuryMember
@@ -108,6 +117,10 @@ internal sealed class Game
     public GameStatus Status { get; private set; }
     public DateTimeOffset? SolutionsDue { get; private set; }
     public DateTimeOffset? AppealsDue { get; private set; }
+    public long? SolutionsDueUnixMs { get; private set; }
+    public long? AppealsDueUnixMs { get; private set; }
+    public bool SolutionsClosed { get; private set; }
+    public bool AppealsClosed { get; private set; }
     public List<PreparationAttempt> Attempts { get; } = [];
 
     internal PreparationAttempt? CurrentAttempt() => Attempts.MaxBy(attempt => attempt.Number);
@@ -117,6 +130,35 @@ internal sealed class Game
         Status = GameStatus.Running;
         SolutionsDue = now.AddSeconds(SolutionSeconds);
         AppealsDue = now.AddSeconds(AppealSeconds);
+        SolutionsDueUnixMs = SolutionsDue.Value.ToUnixTimeMilliseconds();
+        AppealsDueUnixMs = AppealsDue.Value.ToUnixTimeMilliseconds();
+    }
+
+    internal bool CloseSolutions(long now)
+    {
+        if (SolutionsClosed || !(SolutionsDueUnixMs <= now))
+            return false;
+
+        SolutionsClosed = true;
+        return true;
+    }
+
+    internal bool CloseAppeals(long now)
+    {
+        if (AppealsClosed || !(AppealsDueUnixMs <= now))
+            return false;
+
+        AppealsClosed = true;
+        return true;
+    }
+
+    internal bool TryComplete()
+    {
+        if (Status != GameStatus.Running || !SolutionsClosed || !AppealsClosed)
+            return false;
+
+        Status = GameStatus.Completed;
+        return true;
     }
     public string Type { get; private set; } = "";
     public int SolutionSeconds { get; private set; }

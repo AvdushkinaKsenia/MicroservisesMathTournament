@@ -156,7 +156,8 @@ def exercise(assembly, dotnet, scratch):
             assert public["regulation"] == "Updated rules" and public["revision"] == 8
             assert public["games"] == [{
                 "id": "g1", "type": "Algebra", "status": "Configured",
-                "preparationStatus": None, "solutionsDue": None, "appealsDue": None}]
+                "preparationStatus": None, "solutionsDue": None, "appealsDue": None,
+                "solutionsClosed": False, "appealsClosed": False}]
             assert "jury" not in public and "organizer" not in public
             assert sorted(private["jury"]) == ["jury-b", "jury-c"]
             assert private["games"][0]["config"]["tasks"] == game["tasks"]
