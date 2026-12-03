@@ -1,15 +1,33 @@
-name: Build and verify contracts
+
+name: Build and verify
 
 on: [push, pull_request]
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
-      - run: dotnet restore MathTournament.sln
-      - run: dotnet build MathTournament.sln --no-restore
-      - run: dotnet run --project tests/Contracts.Checks --no-build
+
+      - name: Restore
+        run: dotnet restore MathTournament.sln
+
+      - name: Build
+        run: dotnet build MathTournament.sln --no-restore
+
+      - name: Contracts checks
+        run: dotnet run --project tests/Contracts.Checks --no-build
+
+      - name: Results checks
+        run: dotnet run --project tests/Results.Checks --no-build
+
+      - name: Results tests
+        run: dotnet test tests/Results.Tests/Results.Tests.csproj --no-build --no-restore
+
+      - name: TwoPhaseLab tests
+        run: dotnet test tests/TwoPhaseLab.Tests/TwoPhaseLab.Tests.csproj --no-build --no-restore
