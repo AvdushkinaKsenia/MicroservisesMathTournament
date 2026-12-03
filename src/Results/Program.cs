@@ -1,4 +1,5 @@
-
+using MathTournament.ResultsService.Api;
+using MathTournament.ResultsService.Application.Events;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using MathTournament.ResultsService.Infrastructure.Persistence;
@@ -19,6 +20,9 @@ builder.Services.AddOpenApi();
 
 // Регистрация системных часов.
 builder.Services.AddSingleton(TimeProvider.System);
+
+// Сервис приёма входящих событий.
+builder.Services.AddScoped<EventIngestionService>();
 
 // Определяем путь к SQLite.
 var databasePath =
@@ -102,6 +106,9 @@ await using (var scope = app.Services.CreateAsyncScope())
 
     await db.Database.MigrateAsync();
 }
+
+// HTTP API для приёма событий.
+app.MapEventEndpoints();
 
 // Публикация OpenAPI.
 app.MapOpenApi();
