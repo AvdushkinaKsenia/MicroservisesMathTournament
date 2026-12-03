@@ -1,5 +1,4 @@
 """Build the stand images from the assembled service revisions."""
-import argparse
 from pathlib import Path
 import subprocess
 
@@ -11,17 +10,13 @@ def build(*args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--results-image", help="Results image supplied by its maintainer, built on Debian with user app")
-    args = parser.parse_args()
     build("-f", "integration/Dockerfile.tournament", "-t", "math-stand/tournament:app", ".")
     for service in ("scores", "simulator"):
         build("-f", "Dockerfile.scores", "--target", service, "-t", f"math-stand/{service}:app", ".")
-    images = {name: f"math-stand/{name}:app" for name in ("tournament", "scores", "simulator")}
-    if args.results_image:
-        images["results"] = args.results_image
-    for name, image in images.items():
-        build("-f", "integration/Dockerfile.probe", "--build-arg", f"SERVICE_IMAGE={image}",
+    # The Results runtime image already includes curl for the Compose health check.
+    build("-f", "src/Results/Dockerfile", "-t", "math-stand/results:local", ".")
+    for name in ("tournament", "scores", "simulator"):
+        build("-f", "integration/Dockerfile.probe", "--build-arg", f"SERVICE_IMAGE=math-stand/{name}:app",
               "-t", f"math-stand/{name}:local", "integration")
 
 

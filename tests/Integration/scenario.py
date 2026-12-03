@@ -201,6 +201,32 @@ class Stand:
         return self.state()["games"][number - 1]["status"] == "Completed"
 
 
+def verify_results_in_browser(stand):
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="chromium")
+        try:
+            page = browser.new_page()
+            page.goto(stand.urls["frontend"] + "/")
+            picker = page.locator("#tournament-select")
+            expect(picker.locator(f'option[value="{stand.label}"]')).to_have_count(1, timeout=15000)
+            picker.select_option(stand.label)
+            section = page.get_by_role("region", name="Баллы и результаты")
+            expect(section.get_by_role("heading", name="Онлайн-таблица")).to_be_visible(timeout=15000)
+            official = section.get_by_role("heading", name="Официальные результаты").locator("..")
+            final = official.get_by_role("table", name="Турнирный зачёт")
+            expect(final.get_by_role("row").nth(1).locator("td")).to_have_text(["1", "Team a", "200", "Да"], timeout=15000)
+            expect(final.get_by_role("row").nth(2).locator("td")).to_have_text(["2", "Team b", "196", ""])
+            for game in ("g1", "g2"):
+                table = official.get_by_role("table", name=game, exact=True)
+                expect(table.get_by_role("row").nth(1).locator("td")).to_have_text(["1", "Team a", "7", "100"])
+                expect(table.get_by_role("row").nth(2).locator("td")).to_have_text(["2", "Team b", "2", "98"])
+        finally:
+            browser.close()
+    print("PASS: browser displays both official games and the winner at 200:196", flush=True)
+
+
 def main(args, *, restart=None):
     stand = Stand(plain=args.plain)
     for service in ("tournament", "scores", "simulator") + (("frontend",) if args.frontend else ()):
@@ -211,6 +237,11 @@ def main(args, *, restart=None):
         with stand.open("frontend", "/integration/results.js") as asset:
             assert asset.status == 200 and b"EventSource" in asset.read()
         assert stand.call("frontend", "/internal/diagnostics")[0] == 404
+    if args.full:
+        wait("Results ready", lambda: stand.healthy("results"))
+        missing = stand.call("results", "/api" + stand.path + "/standings")
+        assert missing[0] == 404, missing
+        print("PASS: Results readiness and SQLite schema query", flush=True)
     stand.prepare()
     stand.verify_cap_and_saga()
     edge = "frontend" if args.frontend else "scores"
@@ -229,7 +260,6 @@ def main(args, *, restart=None):
             assert stand.state()["status"] == "Running"
             print("PASS: Tournament, Scores and Simulator restart with persistent state", flush=True)
         return
-    wait("Results ready", lambda: stand.healthy("results"))
     wait("GameFinalized reaches Tournament", lambda: stand.game_finalized(1))
     stand.game(2, edge)
     wait("GameFinalized reaches Tournament for second game", lambda: stand.game_finalized(2))
@@ -239,6 +269,14 @@ def main(args, *, restart=None):
     assert status == 200 and official["status"] == "Completed"
     assert [row["totalPoints"] for row in official["standings"]] == [200, 196]
     assert [row["teamId"] for row in official["standings"] if row["isWinner"]] == ["a"]
+    def completed_scoreboard():
+        code, board = stand.call("scores", stand.board)
+        return board if code == 200 and board["complete"] else None
+
+    board = wait("both GameFinalized events and WinnerDetermined reach Scores", completed_scoreboard)
+    assert [game["status"] for game in board["games"]] == ["Finalized", "Finalized"]
+    assert [row["points"] for row in board["standings"]] == [200, 196]
+    assert board["winnerTeamIds"] == ["a"]
     if args.frontend:
         assert stand.call("frontend", "/results-api" + path) == (200, official)
     if restart:
@@ -247,6 +285,12 @@ def main(args, *, restart=None):
             wait(f"{service} healthy after restart", lambda: stand.healthy(service))
         assert stand.call("results", path) == (200, official)
         assert stand.state()["status"] == "Completed"
+        assert wait("Scores still shows the official totals after restart", completed_scoreboard) == board
+        for number in (1, 2):
+            assert stand.game_finalized(number)
+        print("PASS: both games and final table preserved after restart", flush=True)
+    if args.browser:
+        verify_results_in_browser(stand)
     print("PASS: official game results, next game, final standings and winner", flush=True)
 
 
@@ -254,6 +298,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--full", action="store_true", help="Require Results and official tournament finalization")
     parser.add_argument("--frontend", action="store_true", help="Check gateway HTML, public routes and SSE")
+    parser.add_argument("--browser", action="store_true", help="Check rendered official results in Chromium")
     parser.add_argument("--plain", action="store_true", help="Use HTTP loopback for native processes")
     parser.add_argument("--restart-command", nargs=argparse.REMAINDER, help="Restart services before checking persisted results")
-    main(parser.parse_args())
+    args = parser.parse_args()
+    if args.browser and not (args.frontend and args.full):
+        parser.error("--browser requires --frontend and --full")
+    main(args)

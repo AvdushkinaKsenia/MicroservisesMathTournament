@@ -11,11 +11,6 @@ on:
       - tests/Integration/**
       - .github/workflows/integration.yml
   workflow_dispatch:
-    inputs:
-      results_image:
-        description: "Published Debian-based Results image for the full check"
-        required: false
-        type: string
 
 permissions:
   contents: read
@@ -23,8 +18,6 @@ permissions:
 jobs:
   integration:
     runs-on: ubuntu-latest
-    env:
-      RESULTS_IMAGE: ${{ inputs.results_image }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,27 +43,29 @@ jobs:
           python3 -B tests/Scores.Checks/check_tournament_peer.py
           python3 -B tests/Scores.Checks/check_simulator_replay.py
           dotnet run --project tests/Results.Checks --no-build
+          dotnet test tests/Results.Tests --no-build
+          dotnet test tests/TwoPhaseLab.Tests --no-build
       - name: Validate Compose and build images
         run: |
           python3 integration/init.py
           docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo --profile results config --quiet
-          if [ -n "$RESULTS_IMAGE" ]; then
-            docker pull "$RESULTS_IMAGE"
-            python3 integration/build-images.py --results-image "$RESULTS_IMAGE"
-          else
-            python3 integration/build-images.py
+          python3 integration/build-images.py
+      - name: Prepare browser check
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/integration-browser"
+          "${RUNNER_TEMP}/integration-browser/bin/python" -m pip install playwright==1.55.0
+          "${RUNNER_TEMP}/integration-browser/bin/python" -m playwright install --with-deps chromium
+          sudo apt-get install -y libnss3-tools
+          mkdir -p "$HOME/.pki/nssdb"
+          if [ ! -f "$HOME/.pki/nssdb/cert9.db" ]; then
+            certutil -N --empty-password -d "sql:$HOME/.pki/nssdb"
           fi
+          certutil -A -d "sql:$HOME/.pki/nssdb" -n "Math Tournament CI" -t "C,," -i integration/.stand/ca.crt
       - name: Run the real service scenario
         run: |
-          stand=(docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo)
-          if [ -n "$RESULTS_IMAGE" ]; then
-            stand+=(--profile results)
-            "${stand[@]}" up -d --wait
-            python3 tests/Integration/scenario.py --frontend --full --restart-command "${stand[@]}" restart
-          else
-            "${stand[@]}" up -d --wait
-            python3 tests/Integration/scenario.py --frontend --restart-command "${stand[@]}" restart
-          fi
+          stand=(docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo --profile results)
+          "${stand[@]}" up -d --wait
+          "${RUNNER_TEMP}/integration-browser/bin/python" tests/Integration/scenario.py --frontend --full --browser --restart-command "${stand[@]}" restart
       - name: Stop stand
         if: always()
         run: |

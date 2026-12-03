@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parent.parent
 REVISIONS = {
     "service/tournament": "5f684a0764fb8b18a114be67ba3bcc5dca5d1f36",
     "service/scores": "fcac849a09faea8934469e1dcfec21374517f3ee",
-    "feature/serviceResults": "a8246ceba02f5557cc56eae747f1775847ef8075",
+    "feature/serviceResults": "7cfb879895b23c446e4fcd9dff66dc951617bef0",
 }
 KNOWN_CONFLICTS = {".github/workflows/ci.yml", ".gitignore", "MathTournament.sln", "README.md"}
 

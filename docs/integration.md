@@ -14,7 +14,7 @@ git switch -c local/integration-check feature/integration
 python integration/assemble.py
 python integration/init.py
 python integration/build-images.py
-docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo up -d --wait
+docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo --profile results up -d --wait
 ```
 
 `init.py` создаёт уникальные токены и отдельные сертификаты в игнорируемом
@@ -29,19 +29,9 @@ docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo
 Demo выключен. Для Demo используются одновременно `compose.demo.yml` и профиль
 `demo`. Без Demo для запуска игры нужен подключённый сервис Forms.
 
-Когда сопровождающий Results предоставит образ, выполните:
-
-```text
-python integration/build-images.py --results-image ИМЯ_ОБРАЗА
-docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo --profile results up -d --wait
-python tests/Integration/scenario.py --frontend --full
-```
-
-Образ Results должен принимать настройки Kestrel, содержать пользователя `app`,
-иметь право записи в `/data` и использовать совместимый Debian-слой для установки
-curl в образ стенда. Настройки приложения: `Results__DatabasePath`, маршруты
-`/health/ready` и `/internal/events`. Эти параметры сопровождающий может сверить
-по Compose перед передачей образа.
+В собранной ветке Results собирается из `src/Results/Dockerfile`. Compose задаёт
+HTTPS на 8443 и проверяет `/health/ready`. При старте Results применяет EF Core
+миграции к SQLite в своём томе.
 
 Порты 5101–5104 доступны только на loopback хоста для тестов и оператора.
 Каждый сервис хранит SQLite в собственном именованном томе. Обычная остановка
@@ -79,11 +69,11 @@ Results. Для SSE отключена буферизация прокси. Уч
 от Results, вторую игру и победителя. Для проверки сохранности данных команда
 перезапуска передаётся последней через `--restart-command`, например командой
 `docker compose ... restart`. Workflow интеграции запускает полный сценарий при
-ручном запуске с параметром `results_image`.
+каждом запуске со своим образом Results и проверяет итоговые таблицы в Chromium после перезапуска.
 
 Для запуска реальных .NET-процессов без Docker соберите объединённое решение
 через `dotnet build MathTournament.sln -c Release`, установите PyYAML и выполните
-`python tests/Integration/process_stand.py`. Эта проверка использует временные
+`python tests/Integration/process_stand.py --full`. Эта проверка использует временные
 файлы SQLite и HTTP только на loopback. Она сохраняет штатные проверки токенов.
 
 **CAP.** Оператор приостанавливает доставку в Scores через
@@ -95,21 +85,15 @@ Results. Для SSE отключена буферизация прокси. Уч
 
 **Перестановка.** Отдельная проверка `tests/Scores.Checks/check_simulator_replay.py`
 использует реальный Simulator и Scores для доставки событий в изменённом порядке.
-Она сохранена и вызывается в CI интеграции. Сценарий с официальными результатами
-требует готовый Results.
+Она сохранена и вызывается в CI интеграции вместе с Results.Checks, Results.Tests
+и TwoPhaseLab.Tests.
 
-## Зависимости от Results
+## Полная проверка
 
-В PR №9 на `a8246ce` уже доступны маршруты приёма, авторизация и Outbox.
-В этой версии ещё отсутствуют Dockerfile и миграции EF Core. Кроме того,
-`TournamentFinalizer` запрашивает строки для `WinnerDetermined` до сохранения
-рассчитанной таблицы. Для полного сценария нужен образ с миграциями, корректными
-официальными итогами и доставкой обоих событий в Tournament и Scores.
-
-При запуске именно `a8246ce` на чистой SQLite запрос
-`GET /api/tournaments/{id}/games/{gameId}/results` вернул HTTP 500. В логах Results
-зафиксирована ошибка `SQLite Error 1: no such table: InboxMessages`. Доставка
-`TournamentStartedForResults`, закрытий окон и `ScoresReady` не проходит.
-`/health/ready` отвечает даже с пустой схемой, поэтому для готового образа нужен
-также успешный запрос к таблицам. Зафиксирован результат штатного прогона без
-подмены Results и без ручной подготовки его SQLite.
+Запустите `python tests/Integration/scenario.py --frontend --full` на работающем
+стенде. Сценарий проверяет чтение SQLite сразу после запуска, завершение обеих
+игр, доставку `GameFinalized` и `WinnerDetermined` в Tournament и Scores,
+итоговые 200:196 и победителя в Results и на публичном маршруте frontend.
+С `--browser` сценарий также проверяет отображение зачёта и обеих игр в Chromium.
+Для Chromium нужен Playwright и доверие к CA стенда, способ настройки в Linux
+показан в `.github/workflows/integration.yml`.

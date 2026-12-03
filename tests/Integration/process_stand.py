@@ -25,7 +25,7 @@ def environment(name, directory, settings, base, demo):
     config = base["services"][name]["environment"] | demo.get("services", {}).get(name, {}).get("environment", {})
     projected = {}
     for key, value in config.items():
-        if key == "SSL_CERT_FILE" or key.startswith("ASPNETCORE_Kestrel__"):
+        if key in ("SSL_CERT_FILE", "ASPNETCORE_URLS") or key.startswith("ASPNETCORE_Kestrel__"):
             continue
         def setting(match):
             if match[1] in settings:
@@ -78,8 +78,13 @@ def main():
 
         start_all()
         try:
-            scenario(SimpleNamespace(plain=True, frontend=False, full=options.full, restart_command=None),
+            scenario(SimpleNamespace(plain=True, frontend=False, full=options.full, restart_command=None, browser=False),
                      restart=restart)
+            if options.full:
+                with contextlib.closing(sqlite3.connect(folder / "results.db")) as db:
+                    assert db.execute('SELECT COUNT(*) FROM "__EFMigrationsHistory"').fetchone()[0] > 0
+                    assert db.execute('SELECT COUNT(*) FROM "InboxMessages"').fetchone()[0] > 0
+                print("PASS: EF Core created the Results schema on clean SQLite")
             with contextlib.closing(sqlite3.connect(folder / "scores.db")) as db:
                 rows = db.execute("SELECT Envelope FROM outbox "
                                   "WHERE json_extract(Envelope, '$.type') = 'ScoresReady'").fetchall()

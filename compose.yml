@@ -80,6 +80,7 @@ services:
     environment:
       <<: *tls
       ASPNETCORE_Kestrel__Certificates__Default__Password: ${TLS_PASSWORD:?run integration/init.py first}
+      ASPNETCORE_URLS: "https://+:8443"
       Results__DatabasePath: "/data/results.db"
       Results__Operator__Name: "operator"
       Results__ProducerTokens__tournament: "${TOURNAMENT_RESULTS:?run integration/init.py first}"
