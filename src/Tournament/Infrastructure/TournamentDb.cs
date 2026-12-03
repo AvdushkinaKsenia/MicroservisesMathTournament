@@ -8,9 +8,12 @@ internal sealed class TournamentDb(DbContextOptions<TournamentDb> options) : DbC
     internal DbSet<Tournament> Tournaments => Set<Tournament>();
     internal DbSet<CommandReceipt> Receipts => Set<CommandReceipt>();
     internal DbSet<OutboxMessage> Outbox => Set<OutboxMessage>();
+    internal DbSet<InboxMessage> Inbox => Set<InboxMessage>();
+    internal DbSet<PreparationAttempt> Preparations => Set<PreparationAttempt>();
 
     internal IQueryable<Tournament> Aggregates => Tournaments
         .Include(tournament => tournament.Jury)
+        .Include(tournament => tournament.Games).ThenInclude(game => game.Attempts)
         .Include(tournament => tournament.Games).ThenInclude(game => game.Tasks)
         .Include(tournament => tournament.Games).ThenInclude(game => game.Modifiers)
         .Include(tournament => tournament.Teams).ThenInclude(team => team.Members);
@@ -26,6 +29,13 @@ internal sealed class TournamentDb(DbContextOptions<TournamentDb> options) : DbC
 
         var game = model.Entity<Game>().ToTable("games");
         game.HasKey(item => new { item.TournamentId, item.Id });
+        game.Property(item => item.Status).HasConversion<string>().HasDefaultValue(GameStatus.Configured);
+        game.HasMany(item => item.Attempts).WithOne().HasForeignKey(item => new { item.TournamentId, item.GameId });
+        var attempt = model.Entity<PreparationAttempt>().ToTable("game_preparations");
+        attempt.HasKey(item => item.Id);
+        attempt.Property(item => item.Phase).HasConversion<string>();
+        attempt.HasIndex(item => new { item.TournamentId, item.GameId, item.Number }).IsUnique();
+        attempt.HasIndex(item => new { item.Phase, item.DeadlineUnixMs });
         game.HasMany(item => item.Tasks).WithOne().HasForeignKey(item => new { item.TournamentId, item.GameId });
         game.HasMany(item => item.Modifiers).WithOne().HasForeignKey(item => new { item.TournamentId, item.GameId });
         model.Entity<GameTask>().ToTable("tasks").HasKey(item => new { item.TournamentId, item.GameId, item.Id });
@@ -38,10 +48,22 @@ internal sealed class TournamentDb(DbContextOptions<TournamentDb> options) : DbC
         model.Entity<Registration>().ToTable("registrations").HasKey(item => new { item.TournamentId, item.Id });
 
         model.Entity<CommandReceipt>().ToTable("command_receipts").HasKey(item => new { item.Actor, item.Key });
-        model.Entity<OutboxMessage>().ToTable("outbox").HasKey(item => item.Id);
+        model.Entity<InboxMessage>().ToTable("inbox").HasKey(item => item.Id);
+        var outbox = model.Entity<OutboxMessage>().ToTable("outbox");
+        outbox.HasKey(item => item.Id);
+        outbox.HasIndex(item => new { item.Destination, item.SentAt, item.DeadLetteredAt, item.NextAttemptUnixMs });
     }
 }
 
 internal sealed record CommandReceipt(string Actor, string Key, string Fingerprint, int StatusCode, string Response);
 
-internal sealed record OutboxMessage(string Id, string TournamentId, string Destination, string Data, DateTimeOffset OccurredAt);
+internal sealed record InboxMessage(string Id, string Fingerprint);
+
+internal sealed record OutboxMessage(string Id, string TournamentId, string Destination, string Data, DateTimeOffset OccurredAt)
+{
+    public DateTimeOffset? SentAt { get; set; }
+    public DateTimeOffset? DeadLetteredAt { get; set; }
+    public int Attempts { get; set; }
+    public long NextAttemptUnixMs { get; set; }
+    public string? LastError { get; set; }
+}

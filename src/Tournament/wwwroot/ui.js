@@ -9,16 +9,23 @@ export const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></s
 const labels = {
     Draft: 'Черновик', Registration: 'Регистрация открыта', Running: 'Турнир идёт',
     Configured: 'Ожидает старта', Preparing: 'Подготовка игры',
-    Compensating: 'Выполняется отмена', Completed: 'Завершён'
+    Compensating: 'Освобождаем резервы', Completed: 'Завершён'
 };
 
 const dateFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'long', timeStyle: 'short' });
 const formatDate = value => value ? dateFormat.format(new Date(value)) : '—';
 const gameConfig = game => game.config ?? game;
+const gameStatus = game => ['Preparing', 'Compensating'].includes(game.preparationStatus)
+    ? game.preparationStatus : game.status;
+const preparationFailures = {
+    preparation_timeout: 'Истёк срок подготовки игры.',
+    scoreboard_preparation_rejected: 'Scores отклонил резервирование таблицы.',
+    forms_preparation_rejected: 'Поставщик отклонил резервирование бланков.'
+};
 
-function badge(status) {
+function badge(status, game = false) {
     const known = Object.hasOwn(labels, status);
-    return `<span class="badge ${known ? status.toLowerCase() : ''}">${escapeHtml(known ? labels[status] : status)}</span>`;
+    return `<span class="badge ${known ? status.toLowerCase() : ''}">${escapeHtml(game && status === 'Running' ? 'Игра идёт' : known ? labels[status] : status)}</span>`;
 }
 
 function button(text, action, glyph, style = 'primary', attributes = '') {
@@ -67,7 +74,7 @@ export function overview(tournament, editable, captain) {
             </div>
             <div class="panel-body">${games.map((game, index) => `<div class="mini-game">
                 <span class="game-num">${index + 1}</span><div><strong>${escapeHtml(gameConfig(game).type)}</strong>
-                    <p>${escapeHtml(gameConfig(game).id)}</p>${badge(game.status)}</div>
+                    <p>${escapeHtml(gameConfig(game).id)}</p>${badge(gameStatus(game), true)}</div>
             </div>`).join('') || '<p class="form-note">Игры пока не настроены.</p>'}</div>
         </section>
         <section class="panel regulation">
@@ -112,7 +119,8 @@ function teamCard(team, index) {
     </article>`;
 }
 
-export function gamesView(tournament, editable) {
+export function gamesView(tournament, editable, owner) {
+    const next = tournament.games.find(game => game.status !== 'Completed');
     const add = editable ? button('Добавить игру', 'add-game', 'plus', 'primary small-button',
         tournament.games.length >= 32 ? 'disabled title="Достигнут лимит игр"' : '') : '';
     return `<section class="panel"><div class="panel-head">
@@ -120,6 +128,10 @@ export function gamesView(tournament, editable) {
     </div></section>${tournament.games.map((game, index) => {
         const config = gameConfig(game);
         const gameAttribute = `data-game-id="${escapeHtml(config.id)}"`;
+        const canStart = owner && tournament.status === 'Running' && game === next && game.status === 'Configured' &&
+            (!game.preparationStatus || game.preparationStatus === 'Compensated');
+        const launch = canStart ? button(game.preparationStatus ? 'Повторить запуск' : 'Начать игру',
+            'start-game', 'play', 'primary small-button', gameAttribute) : '';
         const controls = editable ? button('Изменить', 'edit-game', 'edit', 'secondary small-button', gameAttribute) +
             button('Удалить', 'delete-game', null, 'danger small-button', gameAttribute) : '';
         return `<article class="game-card"><span class="game-num">${index + 1}</span>
@@ -129,7 +141,10 @@ export function gamesView(tournament, editable) {
                     <span>${icon('clock')}Решения: ${config.solutionSeconds} с</span>
                     <span>Апелляции: ${config.appealSeconds} с</span>
                 </div>` : ''}
-            </div><div class="game-actions">${badge(game.status)}${controls}</div>
+                ${game.preparationFailure ? `<p>${escapeHtml(preparationFailures[game.preparationFailure] ?? 'Подготовка не удалась.')}</p>` : ''}
+                ${game.preparationStatus === 'Compensated' ? '<p>Оба резерва освобождены.</p>' : ''}
+                ${game.solutionsDue ? `<p>Решения до ${escapeHtml(formatDate(game.solutionsDue))}. Апелляции до ${escapeHtml(formatDate(game.appealsDue))}.</p>` : ''}
+            </div><div class="game-actions">${badge(gameStatus(game), true)}${controls}${launch}</div>
         </article>`;
     }).join('') || `<section class="panel"><div class="empty">${icon('game')}
         <h3>Игры пока не настроены</h3>

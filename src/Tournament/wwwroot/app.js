@@ -34,7 +34,11 @@ const labels = {
     invalid_page: 'Не удалось прочитать список турниров.',
     tournament_exists: 'Турнир с таким идентификатором уже существует.',
     tournament_not_found: 'Турнир не найден.',
-    game_not_found: 'Игра уже удалена.'
+    game_not_found: 'Игра уже удалена.',
+    game_preparation_peers_required: 'Для запуска игры подключите Scores и поставщика бланков.',
+    game_preparation_in_progress: 'Игра уже готовится или ожидает освобождения резервов.',
+    tournament_not_running: 'Сначала начните турнир.',
+    previous_game_not_completed_or_wrong_order: 'Сначала завершите предыдущую игру.'
 };
 const statusMessages = {
     401: 'Проверьте токен доступа.',
@@ -56,10 +60,12 @@ let loadController;
 let modalAction;
 let submitting = false;
 let toastTimer;
+let preparationTimer;
 
 const organizer = () => state.account?.role === 'Organizer';
 const captain = () => state.account?.role === 'Captain';
-const editable = () => organizer() && state.tournament?.organizer === state.account.id &&
+const owner = () => organizer() && state.tournament?.organizer === state.account.id;
+const editable = () => owner() &&
     ['Draft', 'Registration'].includes(state.tournament.status);
 const tournamentPath = id => `/tournaments/${encodeURIComponent(id)}`;
 
@@ -135,6 +141,7 @@ function viewName() {
 
 function render() {
     const view = viewName();
+    schedulePreparationRefresh();
     const [title, subtitle] = views[view];
     $('#page-title').textContent = title;
     $('#page-subtitle').textContent = subtitle;
@@ -180,8 +187,34 @@ function render() {
     }
 
     if (view === 'teams') content.innerHTML = error + teamsView(tournament, captain());
-    else if (view === 'games') content.innerHTML = error + gamesView(tournament, editable());
+    else if (view === 'games') content.innerHTML = error + gamesView(tournament, editable(), owner());
     else content.innerHTML = error + overview(tournament, editable(), captain());
+}
+
+function schedulePreparationRefresh() {
+    clearTimeout(preparationTimer);
+    const current = state.tournament;
+    if (state.loading || !current?.games.some(game => ['Preparing', 'Compensating'].includes(game.preparationStatus)))
+        return;
+
+    preparationTimer = setTimeout(async () => {
+        if (dialog.open) {
+            schedulePreparationRefresh();
+            return;
+        }
+        const token = state.account?.token;
+        try {
+            const item = await request(tournamentPath(current.id), { token });
+            if (state.tournament === current && token === state.account?.token && item.revision > current.revision) {
+                state.tournament = item;
+                render();
+                return;
+            }
+        } catch {
+            // The refresh button is still available if the connection drops.
+        }
+        if (state.tournament === current) schedulePreparationRefresh();
+    }, 2000);
 }
 
 function setView(view) {
@@ -308,6 +341,14 @@ function handleAction(button) {
     if (!tournament || state.loading) return;
     if (action === 'register' && captain() && tournament.status === 'Registration')
         return registerTeam(tournament);
+    if (action === 'start-game' && owner() && tournament.status === 'Running') {
+        return confirmCommand(tournament, {
+            title: 'Начать подготовку игры?',
+            message: 'Tournament зарезервирует таблицу и бланки. Если подготовка сорвётся, оба резерва будут освобождены.',
+            path: `/games/${encodeURIComponent(button.dataset.gameId)}/start`,
+            success: 'Подготовка игры запрошена.', label: 'Начать подготовку'
+        });
+    }
     if (!editable()) return;
 
     const game = tournament.games.find(item => item.config?.id === button.dataset.gameId)?.config;

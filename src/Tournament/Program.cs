@@ -18,6 +18,13 @@ builder.Services.AddDbContext<TournamentDb>(options => options
         sqlite => sqlite.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery)));
 builder.Services.AddScoped<WriteTransaction>();
 builder.Services.AddScoped<TournamentCommands>();
+builder.Services.AddScoped<GamePreparation>();
+builder.Services.AddScoped<TournamentOutbox>();
+builder.Services.AddSingleton<IntegrationPeers>();
+builder.Services.AddHostedService<PreparationTimeoutWorker>();
+builder.Services.AddHostedService<TournamentDeliveryWorker>();
+builder.Services.AddHttpClient(TournamentDeliveryWorker.ClientName, client => client.Timeout = TimeSpan.FromSeconds(4))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(_ => TournamentIdentity.Read(builder.Configuration));
 builder.Services.AddAuthentication(TokenAuthentication.Name)
