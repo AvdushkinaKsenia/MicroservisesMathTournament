@@ -11,6 +11,7 @@ internal sealed class TournamentDb(DbContextOptions<TournamentDb> options) : DbC
     internal DbSet<OutboxOperation> OutboxOperations => Set<OutboxOperation>();
     internal DbSet<DeliveryPause> DeliveryPauses => Set<DeliveryPause>();
     internal DbSet<InboxMessage> Inbox => Set<InboxMessage>();
+    internal DbSet<ResultConflict> ResultConflicts => Set<ResultConflict>();
     internal DbSet<TournamentOutcome> Outcomes => Set<TournamentOutcome>();
     internal DbSet<PreparationAttempt> Preparations => Set<PreparationAttempt>();
 
@@ -55,6 +56,10 @@ internal sealed class TournamentDb(DbContextOptions<TournamentDb> options) : DbC
         model.Entity<CommandReceipt>().ToTable("command_receipts").HasKey(item => new { item.Actor, item.Key });
         model.Entity<InboxMessage>().ToTable("inbox").HasKey(item => item.Id);
         model.Entity<TournamentOutcome>().ToTable("tournament_outcomes").HasKey(item => new { item.TournamentId, item.GameKey });
+        var conflicts = model.Entity<ResultConflict>().ToTable("result_conflicts");
+        conflicts.HasKey(item => item.Id);
+        conflicts.HasIndex(item => new { item.TournamentId, item.GameKey, item.ResolvedAt });
+        conflicts.HasIndex(item => item.IncomingEventId).IsUnique();
         var outbox = model.Entity<OutboxMessage>().ToTable("outbox");
         outbox.HasKey(item => item.Id);
         outbox.HasIndex(item => new { item.Destination, item.SentAt, item.DeadLetteredAt, item.NextAttemptUnixMs });
@@ -67,7 +72,24 @@ internal sealed class TournamentDb(DbContextOptions<TournamentDb> options) : DbC
 
 internal sealed record CommandReceipt(string Actor, string Key, string Fingerprint, int StatusCode, string Response);
 
-internal sealed record InboxMessage(string Id, string Fingerprint);
+internal sealed record InboxMessage(string Id, string Fingerprint)
+{
+    public string? RejectionCode { get; set; }
+}
+
+internal sealed class ResultConflict
+{
+    public long Id { get; set; }
+    public required string TournamentId { get; init; }
+    public required string GameKey { get; init; }
+    public required string AcceptedEventId { get; init; }
+    public required string IncomingEventId { get; init; }
+    public required string IncomingPayload { get; init; }
+    public required DateTimeOffset DetectedAt { get; init; }
+    public DateTimeOffset? ResolvedAt { get; set; }
+    public string? ResolvedBy { get; set; }
+    public string? ResolutionReason { get; set; }
+}
 
 internal sealed record TournamentOutcome(string TournamentId, string GameKey, string EventId, string Payload)
 {

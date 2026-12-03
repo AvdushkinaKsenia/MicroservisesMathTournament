@@ -44,8 +44,9 @@ def configure(base, tokens, *, is_demo=False, windows=((3, 10), (2, 2))):
 
 
 def exercise(dotnet, assembly, scratch, probe, replies):
-    tokens = {name: secrets.token_hex(32) for name in ("owner", "captain-a", "captain-b")}
+    tokens = {name: secrets.token_hex(32) for name in ("owner", "captain-a", "captain-b", "operator")}
     environment = tournament_environment(scratch, probe, replies, tokens)
+    environment["TournamentAuth__Actors__operator__Role"] = "Operator"
     first_places = [{"teamId": "a", "score": 10, "place": 1, "points": 100},
                     {"teamId": "b", "score": 0, "place": 2, "points": 98}]
     final_places = [{"teamId": "a", "score": 200, "place": 1, "points": 100},
@@ -107,6 +108,10 @@ def exercise(dotnet, assembly, scratch, probe, replies):
                    code="event_id_payload_conflict")
             expect(base, 409, "POST", CUP + "/games/g2/start", token=tokens["owner"], key="too-early",
                    revision=tournament()["revision"], code="previous_game_not_completed_or_wrong_order")
+            conflict = event("results", "GameFinalized", "g1", [{**first_places[0], "score": 42}, first_places[1]],
+                             status=409, code="result_already_recorded")
+            expect(base, 409, "POST", "/internal/events", token=replies["results"], body=conflict,
+                   code="result_already_recorded")
             assert game("g1")["status"] == "Running" and tournament()["status"] == "Running"
 
             stop(process)
@@ -118,7 +123,21 @@ def exercise(dotnet, assembly, scratch, probe, replies):
             assert all(datetime.fromisoformat(message["data"]) == solution_deadline
                        for message in delivery("SolutionsClosed", "g1"))
 
-            completed = wait_for(lambda: game("g1"), lambda value: value["status"] == "Completed", "buffered result applied")
+            blocked = wait_for(lambda: game("g1"), lambda value: value["appealsClosed"], "appeals close despite conflict")
+            assert blocked["status"] == "Running"
+            path = "/internal/results/conflicts"
+            expect(base, 403, "GET", path, token=tokens["owner"])
+            rows = expect(base, 200, "GET", path, token=tokens["operator"])
+            assert len(rows) == 1 and rows[0]["incomingEventId"] == conflict["id"]
+            assert rows[0]["acceptedEventId"] == finalized["id"] and rows[0]["resolvedAt"] is None
+            resolution = f"{path}/{rows[0]['id']}/keep-accepted"
+            reason = {"reason": "Results confirmed the originally accepted standings"}
+            expect(base, 403, "POST", resolution, token=tokens["owner"], body=reason)
+            expect(base, 202, "POST", resolution, token=tokens["operator"], body=reason)
+            expect(base, 202, "POST", resolution, token=tokens["operator"], body=reason)
+            audit = expect(base, 200, "GET", path, token=tokens["operator"])[0]
+            assert audit["resolvedBy"] == "operator" and audit["resolutionReason"] == reason["reason"]
+            completed = wait_for(lambda: game("g1"), lambda value: value["status"] == "Completed", "audited result applied")
             assert completed["appealsClosed"] and tournament()["status"] == "Running"
             assert all(datetime.fromisoformat(message["data"]) == datetime.fromisoformat(started["appealsDue"])
                        for message in delivery("AppealsClosed", "g1"))

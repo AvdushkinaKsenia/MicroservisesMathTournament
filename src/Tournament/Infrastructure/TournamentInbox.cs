@@ -8,23 +8,33 @@ namespace MathTournament.TournamentService.Infrastructure;
 
 internal sealed class TournamentInbox(TournamentDb db, WriteTransaction writes)
 {
-    internal Task Receive(EventEnvelope<JsonElement> message, Func<Task> apply, CancellationToken ct)
+    internal Task Receive(EventEnvelope<JsonElement> message, Func<Task> apply, CancellationToken ct) =>
+        ReceiveWithDecision(message, async () =>
+        {
+            await apply();
+            return null;
+        }, ct);
+
+    internal async Task ReceiveWithDecision(EventEnvelope<JsonElement> message, Func<Task<string?>> apply, CancellationToken ct)
     {
         var fingerprint = Convert.ToHexString(SHA256.HashData(
             JsonSerializer.SerializeToUtf8Bytes(message, TournamentCommands.Json)));
 
-        return writes.Run(async () =>
+        var rejection = await writes.Run(async () =>
         {
             var receipt = await db.Inbox.FindAsync([message.Id], ct);
             if (receipt is not null)
             {
                 Rules.Ensure(receipt.Fingerprint == fingerprint, "event_id_payload_conflict");
-                return true;
+                return receipt.RejectionCode;
             }
 
-            await apply();
-            db.Inbox.Add(new InboxMessage(message.Id, fingerprint));
-            return true;
+            var decision = await apply();
+            db.Inbox.Add(new InboxMessage(message.Id, fingerprint) { RejectionCode = decision });
+            return decision;
         }, ct);
+
+        if (rejection is not null)
+            throw new RuleViolation(rejection, 409);
     }
 }

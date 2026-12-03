@@ -13,6 +13,15 @@ internal static class OperationsEndpoints
         var group = app.MapGroup("/internal").WithTags("Operations")
             .RequireAuthorization(TournamentIdentity.Operator).RequireRateLimiting("tournament");
         group.MapGet("/diagnostics", Diagnostics);
+        group.MapGet("/results/conflicts", ResultConflicts);
+        group.MapPost("/results/conflicts/{id:long}/keep-accepted", async (long id, OperationReason request,
+            TournamentProgress progress, HttpContext http, CancellationToken ct) =>
+        {
+            Rules.Ensure(Rules.Text(request.Reason, 400), "operation_reason_required", 400);
+            await progress.KeepAcceptedResult(id, http.User.FindFirstValue(ClaimTypes.NameIdentifier)!,
+                request.Reason!.Trim(), ct);
+            return Results.Accepted();
+        }).Produces(202);
         group.MapGet("/outbox/dead-letter", DeadLetters);
         group.MapGet("/outbox/operations", Audit);
         group.MapPost("/outbox/dead-letter/{id}/retry", async (string id, OperationReason request,
@@ -30,6 +39,20 @@ internal static class OperationsEndpoints
             await operations.SetPaused(destination, action == "pause", actor, key, reason, ct);
             return Results.Accepted();
         }).Produces(202);
+    }
+
+    private static async Task<IResult> ResultConflicts(HttpContext http, TournamentDb db, CancellationToken ct,
+        int limit = 25, long after = 0)
+    {
+        http.Response.Headers.CacheControl = "private, no-store";
+        Rules.Ensure(limit is >= 1 and <= 100 && after >= 0, "invalid_page", 400);
+        return Results.Ok(await db.ResultConflicts.AsNoTracking().Where(item => item.Id > after)
+            .OrderBy(item => item.Id).Take(limit).Select(item => new
+            {
+                item.Id, item.TournamentId, GameId = item.GameKey == "" ? null : item.GameKey,
+                item.AcceptedEventId, item.IncomingEventId, item.DetectedAt,
+                item.ResolvedAt, item.ResolvedBy, item.ResolutionReason
+            }).ToListAsync(ct));
     }
 
     private static async Task<IResult> Diagnostics(HttpContext http, TournamentDb db, TimeProvider clock, CancellationToken ct)

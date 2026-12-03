@@ -24,7 +24,7 @@ internal sealed class TournamentProgress(
             "invalid_result_envelope", 400);
         var standings = ReadStandings(message.Data);
 
-        return inbox.Receive(message, async () =>
+        return inbox.ReceiveWithDecision(message, async () =>
         {
             var tournament = await db.Aggregates.SingleOrDefaultAsync(item => item.Id == message.TournamentId, ct);
             Rules.Ensure(tournament is not null, "tournament_not_found", 404);
@@ -46,8 +46,16 @@ internal sealed class TournamentProgress(
             var outcome = await db.Outcomes.FindAsync([tournament.Id, key], ct);
             if (outcome is not null)
             {
-                Rules.Ensure(standings.SequenceEqual(ReadStandings(outcome.Payload)), "result_already_recorded");
-                return;
+                if (standings.SequenceEqual(ReadStandings(outcome.Payload)))
+                    return null;
+
+                db.ResultConflicts.Add(new ResultConflict
+                {
+                    TournamentId = tournament.Id, GameKey = key, AcceptedEventId = outcome.EventId,
+                    IncomingEventId = message.Id, IncomingPayload = message.Data.GetRawText(),
+                    DetectedAt = clock.GetUtcNow()
+                });
+                return "result_already_recorded";
             }
 
             outcome = new TournamentOutcome(tournament.Id, key, message.Id,
@@ -55,9 +63,39 @@ internal sealed class TournamentProgress(
             db.Outcomes.Add(outcome);
 
             if (game is null)
-                CompleteTournament(tournament, outcome);
+                await CompleteTournament(tournament, outcome, ct);
             else
                 await CompleteGame(tournament, game, outcome, ct);
+            return null;
+        }, ct);
+    }
+
+    internal Task<bool> KeepAcceptedResult(long id, string actor, string reason, CancellationToken ct)
+    {
+        Rules.Ensure(Rules.Text(reason, 400), "operation_reason_required", 400);
+        return writes.Run(async () =>
+        {
+            var conflict = await db.ResultConflicts.FindAsync([id], ct);
+            Rules.Ensure(conflict is not null, "result_conflict_not_found", 404);
+            if (conflict.ResolvedAt is not null)
+            {
+                Rules.Ensure(conflict.ResolvedBy == actor && conflict.ResolutionReason == reason,
+                    "result_conflict_already_resolved");
+                return true;
+            }
+
+            conflict.ResolvedAt = clock.GetUtcNow();
+            conflict.ResolvedBy = actor;
+            conflict.ResolutionReason = reason;
+            // Keep the audit and all resulting state transitions in the same transaction.
+            await db.SaveChangesAsync(ct);
+            var outcome = await db.Outcomes.FindAsync([conflict.TournamentId, conflict.GameKey], ct);
+            var tournament = await db.Aggregates.SingleAsync(item => item.Id == conflict.TournamentId, ct);
+            if (conflict.GameKey == TournamentResultKey)
+                await CompleteTournament(tournament, outcome!, ct);
+            else
+                await CompleteGame(tournament, tournament.Games.Single(game => game.Id == conflict.GameKey), outcome!, ct);
+            return true;
         }, ct);
     }
 
@@ -107,19 +145,19 @@ internal sealed class TournamentProgress(
 
     private async Task CompleteGame(Tournament tournament, Game game, TournamentOutcome outcome, CancellationToken ct)
     {
-        if (outcome.Applied || !game.TryComplete())
+        if (outcome.Applied || await HasUnresolvedConflict(outcome, ct) || !game.TryComplete())
             return;
 
         outcome.Applied = true;
         tournament.Revision++;
         if (tournament.Games.All(item => item.Status == GameStatus.Completed) &&
             await db.Outcomes.FindAsync([tournament.Id, TournamentResultKey], ct) is { } winner)
-            CompleteTournament(tournament, winner);
+            await CompleteTournament(tournament, winner, ct);
     }
 
-    private void CompleteTournament(Tournament tournament, TournamentOutcome outcome)
+    private async Task CompleteTournament(Tournament tournament, TournamentOutcome outcome, CancellationToken ct)
     {
-        if (outcome.Applied || !tournament.TryComplete())
+        if (outcome.Applied || await HasUnresolvedConflict(outcome, ct) || !tournament.TryComplete())
             return;
 
         outcome.Applied = true;
@@ -128,6 +166,10 @@ internal sealed class TournamentProgress(
             outbox.Enqueue(IntegrationPeers.Simulator, TournamentResultMessage.TournamentCompleted,
                 tournament.Id, null, ReadStandings(outcome.Payload), outcome.EventId);
     }
+
+    private Task<bool> HasUnresolvedConflict(TournamentOutcome outcome, CancellationToken ct) =>
+        db.ResultConflicts.AnyAsync(item => item.TournamentId == outcome.TournamentId &&
+            item.GameKey == outcome.GameKey && item.ResolvedAt == null, ct);
 
     private static Standing[] ReadStandings(string payload)
     {

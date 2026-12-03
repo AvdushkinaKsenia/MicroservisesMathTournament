@@ -303,6 +303,9 @@ namespace MathTournament.TournamentService.Infrastructure.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("RejectionCode")
+                        .HasColumnType("TEXT");
+
                     b.HasKey("Id");
 
                     b.ToTable("inbox", (string)null);
@@ -388,6 +391,54 @@ namespace MathTournament.TournamentService.Infrastructure.Migrations
                         .IsUnique();
 
                     b.ToTable("outbox_operations", (string)null);
+                });
+
+            modelBuilder.Entity("MathTournament.TournamentService.Infrastructure.ResultConflict", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("AcceptedEventId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset>("DetectedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GameKey")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("IncomingEventId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("IncomingPayload")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ResolutionReason")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ResolvedBy")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TournamentId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IncomingEventId")
+                        .IsUnique();
+
+                    b.HasIndex("TournamentId", "GameKey", "ResolvedAt");
+
+                    b.ToTable("result_conflicts", (string)null);
                 });
 
             modelBuilder.Entity("MathTournament.TournamentService.Infrastructure.TournamentOutcome", b =>
