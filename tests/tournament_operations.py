@@ -90,6 +90,8 @@ def exercise_operations(dotnet, assembly, scratch, probe, replies):
             expect(base, 202, "POST", pause_path, token=operator, key="pause", body={"reason": "Exercise queue recovery"})
             configure(base, tokens)
             wait_for(lambda: probe.messages("TournamentStartedForResults"), bool, "active Results destination")
+            wait_for(lambda: expect(base, 200, "GET", DIAGNOSTICS, token=operator),
+                     lambda view: view["outbox"]["sent"] == 1, "Results delivery status committed")
             assert not probe.messages("TournamentStartedForScores", accepted=False)
 
             stop(process)
