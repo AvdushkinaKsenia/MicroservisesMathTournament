@@ -8,7 +8,7 @@ using Microsoft.EntityFrameworkCore;
 namespace MathTournament.TournamentService.Application;
 
 internal sealed class TournamentCommands(
-    TournamentDb db, WriteTransaction writes, TimeProvider clock, IConfiguration configuration)
+    TournamentDb db, WriteTransaction writes, TournamentOutbox outbox, GamePreparation preparation, IConfiguration configuration)
 {
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -56,6 +56,9 @@ internal sealed class TournamentCommands(
             tournament.Start();
             QueueStart(tournament);
         }, ct);
+
+    internal Task<CommandResult> StartGame(string id, string gameId, CommandContext context, CancellationToken ct) =>
+        Change(id, "start_game", gameId, context, tournament => preparation.Begin(tournament, gameId), ct);
 
     private Task<CommandResult> Change(string id, string operation, object? body, CommandContext context,
         Action<Tournament> apply, CancellationToken ct, bool registration = false) =>
@@ -113,7 +116,6 @@ internal sealed class TournamentCommands(
 
     private void QueueStart(Tournament tournament)
     {
-        var now = clock.GetUtcNow();
         var gameIds = tournament.Games.OrderBy(game => game.Position).Select(game => game.Id).ToArray();
         var teams = tournament.Teams.OrderBy(team => team.Id, StringComparer.Ordinal)
             .Select(team => new PublicTeam(team.Id, team.Name)).ToArray();
@@ -129,13 +131,7 @@ internal sealed class TournamentCommands(
                 new TournamentStartedForSimulator(teams.Select(team => team.Id).ToArray(), gameIds));
 
         void Enqueue<T>(string destination, string type, T data)
-        {
-            var messageId = Guid.NewGuid().ToString("N");
-            var envelope = new EventEnvelope<T>(messageId, 1, type, "tournament", tournament.Id,
-                null, now, tournament.Id, cause, data);
-            db.Outbox.Add(new OutboxMessage(messageId, tournament.Id, destination,
-                JsonSerializer.Serialize(envelope, Json), now));
-        }
+            => outbox.Enqueue(destination, type, tournament.Id, null, data, cause);
     }
 
     private static CommandResult Success(Tournament tournament, int status = 200) =>

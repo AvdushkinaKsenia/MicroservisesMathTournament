@@ -1,0 +1,71 @@
+using System.Security.Cryptography;
+using MathTournament.TournamentService.Api;
+
+namespace MathTournament.TournamentService.Infrastructure;
+
+internal sealed record IntegrationPeer(string Destination, string Producer, Uri Endpoint,
+    string OutgoingToken, byte[]? ReplyTokenHash)
+{
+    internal bool Accepts(string producer, string authorization)
+    {
+        if (ReplyTokenHash is null || producer != Producer ||
+            !authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ||
+            authorization.Length is < 39 or > 263)
+            return false;
+
+        return CryptographicOperations.FixedTimeEquals(ReplyTokenHash, TournamentIdentity.Hash(authorization[7..]));
+    }
+}
+
+internal sealed class IntegrationPeers
+{
+    internal const string Scores = "scores";
+    internal const string Forms = "forms";
+    internal const string Results = "results";
+    internal const string Simulator = "simulator";
+
+    private readonly Dictionary<string, IntegrationPeer> peers = new(StringComparer.Ordinal);
+
+    public IntegrationPeers(IConfiguration configuration)
+    {
+        var section = configuration.GetSection("TournamentIntegration:Peers");
+        Add(Scores, requiresReply: true);
+        Add(Forms, requiresReply: true);
+        Add(Results, requiresReply: false);
+        if (peers.TryGetValue(Forms, out var forms) && forms.Producer == Simulator)
+        {
+            if (!configuration.GetValue<bool>("Demo:Enabled"))
+                throw new InvalidOperationException("The Simulator integration requires Demo mode.");
+            peers.Add(Simulator, forms);
+        }
+
+        var scoresHash = Find(Scores)?.ReplyTokenHash;
+        var formsHash = Find(Forms)?.ReplyTokenHash;
+        if (scoresHash is not null && formsHash is not null &&
+            CryptographicOperations.FixedTimeEquals(scoresHash, formsHash))
+            throw new InvalidOperationException("Scores and forms need distinct reply tokens.");
+
+        void Add(string destination, bool requiresReply)
+        {
+            var peer = section.GetSection(destination);
+            if (!peer.Exists()) return;
+            var outgoing = peer["OutgoingToken"];
+            var reply = peer["ReplyToken"];
+            var producer = peer["Producer"] ?? destination;
+            if (!Uri.TryCreate(peer["Endpoint"], UriKind.Absolute, out var endpoint) ||
+                !(endpoint.Scheme == "https" || endpoint.Scheme == "http" && endpoint.IsLoopback) ||
+                endpoint.UserInfo.Length != 0 || !Domain.Rules.Id(producer) ||
+                !ValidToken(outgoing) || requiresReply && !ValidToken(reply))
+                throw new InvalidOperationException($"Invalid Tournament integration configuration for {destination}.");
+
+            peers.Add(destination, new IntegrationPeer(destination, producer, endpoint,
+                outgoing!, requiresReply ? TournamentIdentity.Hash(reply!) : null));
+        }
+    }
+
+    internal IntegrationPeer? Find(string destination) => peers.GetValueOrDefault(destination);
+    internal IEnumerable<string> Destinations => peers.Keys;
+
+    private static bool ValidToken(string? token) =>
+        token is { Length: >= 32 and <= 256 } && !token.Any(char.IsWhiteSpace);
+}

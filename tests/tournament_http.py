@@ -154,7 +154,9 @@ def exercise(assembly, dotnet, scratch):
             public = expect(base, 200, "GET", cup)
             private = expect(base, 200, "GET", cup, token=owner)
             assert public["regulation"] == "Updated rules" and public["revision"] == 8
-            assert public["games"] == [{"id": "g1", "type": "Algebra", "status": "Configured"}]
+            assert public["games"] == [{
+                "id": "g1", "type": "Algebra", "status": "Configured",
+                "preparationStatus": None, "solutionsDue": None, "appealsDue": None}]
             assert "jury" not in public and "organizer" not in public
             assert sorted(private["jury"]) == ["jury-b", "jury-c"]
             assert private["games"][0]["config"]["tasks"] == game["tasks"]
@@ -202,6 +204,8 @@ def exercise(assembly, dotnet, scratch):
                 db.execute("DROP TRIGGER reject_outbox")
             started = expect(base, 200, "POST", cup + "/start", token=owner, key="start", revision=10)
             assert started == {"id": "cup", "status": "Running", "revision": 11}
+            expect(base, 503, "POST", cup + "/games/g1/start", token=owner, key="no-preparation-peers",
+                   revision=11, code="game_preparation_peers_required")
             expect(base, 409, "PATCH", cup, token=owner, key="locked", revision=11,
                    body={"regulation": "Too late"}, code="tournament_already_started")
 

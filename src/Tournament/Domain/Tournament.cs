@@ -105,6 +105,19 @@ internal sealed class Game
     public required string TournamentId { get; init; }
     public required string Id { get; init; }
     public int Position { get; init; }
+    public GameStatus Status { get; private set; }
+    public DateTimeOffset? SolutionsDue { get; private set; }
+    public DateTimeOffset? AppealsDue { get; private set; }
+    public List<PreparationAttempt> Attempts { get; } = [];
+
+    internal PreparationAttempt? CurrentAttempt() => Attempts.MaxBy(attempt => attempt.Number);
+
+    internal void Start(DateTimeOffset now)
+    {
+        Status = GameStatus.Running;
+        SolutionsDue = now.AddSeconds(SolutionSeconds);
+        AppealsDue = now.AddSeconds(AppealSeconds);
+    }
     public string Type { get; private set; } = "";
     public int SolutionSeconds { get; private set; }
     public int AppealSeconds { get; private set; }

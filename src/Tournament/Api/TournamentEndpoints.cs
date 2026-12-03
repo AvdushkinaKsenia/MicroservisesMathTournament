@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Security.Claims;
+using System.Text.Json;
+using MathTournament.Contracts;
 using MathTournament.TournamentService.Application;
 using MathTournament.TournamentService.Domain;
 using MathTournament.TournamentService.Infrastructure;
@@ -24,6 +26,13 @@ internal static class TournamentEndpoints
             };
         }).RequireAuthorization().RequireRateLimiting("tournament");
 
+        app.MapPost("/internal/events", async (EventEnvelope<JsonElement> message, HttpContext http,
+            GamePreparation preparation, CancellationToken ct) =>
+        {
+            await preparation.Receive(message, http.Request.Headers.Authorization.ToString(), ct);
+            return Results.Accepted();
+        }).WithTags("Integration").Produces(202);
+
         var group = app.MapGroup("/tournaments").WithTags("Tournament").RequireRateLimiting("tournament");
         group.MapGet("", List);
         group.MapGet("/{id}", Get);
@@ -43,6 +52,11 @@ internal static class TournamentEndpoints
         organizer.MapDelete("/{id}/games/{gameId}", async (string id, string gameId, TournamentCommands commands,
             HttpContext http, CancellationToken ct) => Result(await commands.DeleteGame(id, gameId, Context(http), ct)))
             .Produces<TournamentCommandResponse>();
+        organizer.MapPost("/{id}/games/{gameId}/start", async (string id, string gameId, TournamentCommands commands,
+            HttpContext http, CancellationToken ct) =>
+            Result(await commands.StartGame(id, gameId, Context(http), ct)))
+            .Produces<TournamentCommandResponse>();
+        organizer.MapGet("/{id}/games/{gameId}/preparation", GetPreparation);
         organizer.MapPost("/{id}/publish", async (string id, TournamentCommands commands,
             HttpContext http, CancellationToken ct) => Result(await commands.Publish(id, Context(http), ct)))
             .Produces<TournamentCommandResponse>();
@@ -82,7 +96,11 @@ internal static class TournamentEndpoints
             {
                 item.Id, item.Name, item.Starts, item.Ends, item.Regulation, item.Revision,
                 Status = item.Status.ToString(), TeamSize = 4, TiePolicy = "SharedCompetition",
-                Games = item.Games.OrderBy(game => game.Position).Select(game => new { game.Id, game.Type, Status = "Configured" }),
+                Games = item.Games.OrderBy(game => game.Position).Select(game => new
+                {
+                    game.Id, game.Type, Status = game.Status.ToString(),
+                    PreparationStatus = game.CurrentAttempt()?.Status(), game.SolutionsDue, game.AppealsDue
+                }),
                 Teams = item.Teams.Select(team => new { team.Id, team.Name })
             });
 
@@ -93,7 +111,10 @@ internal static class TournamentEndpoints
             Jury = item.Jury.Select(member => member.Id),
             Games = item.Games.OrderBy(game => game.Position).Select(game => new
             {
-                Status = "Configured",
+                Status = game.Status.ToString(),
+                PreparationStatus = game.CurrentAttempt()?.Status(),
+                PreparationFailure = game.CurrentAttempt()?.Failure,
+                game.SolutionsDue, game.AppealsDue,
                 Config = new
                 {
                     game.Id, game.Type, game.SolutionSeconds, game.AppealSeconds,
@@ -106,6 +127,27 @@ internal static class TournamentEndpoints
             {
                 team.Id, team.Name, team.Captain, Members = team.Members.Select(member => member.Id)
             })
+        });
+    }
+
+    private static async Task<IResult> GetPreparation(string id, string gameId, HttpContext http, TournamentDb db, CancellationToken ct)
+    {
+        var (item, owner) = await VisibleTournament(id, http, db, ct);
+        Rules.Ensure(owner, "organizer_required", 403);
+        var game = item.Games.SingleOrDefault(value => value.Id == gameId);
+        Rules.Ensure(game is not null, "game_not_found", 404);
+        var attempt = game.CurrentAttempt();
+        return Results.Ok(new
+        {
+            GameStatus = game.Status.ToString(),
+            AttemptId = attempt?.Id,
+            Status = attempt?.Status(),
+            Phase = attempt?.Phase.ToString(),
+            Deadline = attempt?.Deadline(),
+            Failure = attempt?.Failure,
+            ScoreboardReleased = attempt?.ScoreboardReleased ?? false,
+            FormsReleased = attempt?.FormsReleased ?? false,
+            game.SolutionsDue, game.AppealsDue
         });
     }
 
