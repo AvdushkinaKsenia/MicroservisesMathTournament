@@ -6,12 +6,25 @@
 
 ## Сборка и запуск
 
-Требуются Git, .NET SDK 10, Python 3, OpenSSL, Docker Engine и Docker Compose v2.
-Создайте временную ветку от `feature/integration` и выполните команды из корня проекта.
+Требуются Git, .NET SDK 10, Python 3.12 или новее, OpenSSL, Docker Engine и Docker Compose v2. На Windows Docker Desktop должен использовать режим Linux-контейнеров. Проверьте версии команд из терминала: `git --version`, `dotnet --version`, `python --version`, `openssl version` и `docker compose version`.
+
+Для свежего клона интеграционной ветки выполните:
 
 ```text
-git switch -c local/integration-check feature/integration
+git clone --branch feature/integration https://github.com/AvdushkinaKsenia/MicroservisesMathTournament.git
+cd MicroservisesMathTournament
+git switch -c local/integration-check
+```
+
+Сборщик создаёт временные локальные merge-коммиты. Для этого Git должна быть известна ваша подпись коммитов. Если её ещё нет, задайте `git config user.name "<Имя>"` и `git config user.email "<email>"` в этом клоне. Ветку сборки используйте локально.
+
+```text
 python integration/assemble.py
+```
+
+Если все три проекта уже входят в рабочую копию, начните с инициализации стенда.
+
+```text
 python integration/init.py
 python integration/build-images.py
 docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo --profile results up -d --wait
@@ -22,7 +35,7 @@ docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo
 `OPENSSL`. Каталог следует держать доступным только владельцу. На Windows права
 на каталог задаются правами доступа файловой системы. Значения из `.env` видны
 администратору Docker. Сертификаты действуют 30 дней. Для клиента доверяйте
-`ca.crt` только в рамках стенда.
+`ca.crt` только в рамках стенда. На Windows OpenSSL из Git for Windows можно указать через `$env:OPENSSL`. Если у OpenSSL задан путь к чужому конфигу, также укажите `$env:OPENSSL_CONF` на `mingw64/etc/ssl/openssl.cnf` из установки Git.
 
 Откройте `https://localhost:8443`. В интерфейс можно войти, введя
 `ORGANIZER_TOKEN` или токен капитана из локального `.env`. В основном Compose
@@ -61,12 +74,18 @@ Results. Для SSE отключена буферизация прокси. Уч
 имела бы смысл после согласования общей модели повторов, DLQ и атомарной записи
 с владельцами сервисов.
 
+### Сроки для внешних team и checking
+
+В демонстрации Simulator получает оба срока в `GameStartedForSimulator`, затем события закрытия. Для внешней интеграции точка входа поставщика бланков — `GameStartedForForms` с `attemptId`, `solutionsDue` и `appealsDue` в UTC. Внешний адаптер передаёт сроки team и checking. В текущем стенде отдельные адресаты team и checking для событий закрытия не настраиваются.
+
+Допуск решения и апелляции определяется по абсолютному UTC-сроку на стороне, принимающей запрос. Поздняя доставка события закрытия не продлевает окно. Уже принятые проверки и апелляции могут завершиться после закрытия. После закрытия решений team фиксирует `TeamSealed`, а checking публикует `ChecksSealed` после закрытия обоих окон и завершения всех принятых проверок и апелляций. События и факты связаны парой `tournamentId` и `gameId`; повтор сообщения сохраняет его `id`.
+
 ## Проверки и демонстрация
 
 `python tests/Integration/scenario.py --frontend` проверяет публикацию,
 регистрацию, авторизацию, восстановление доставки, компенсацию Saga, повтор
 фикстуры, баллы, кеш и живой SSE. `--full` дополнительно требует реальные итоги
-от Results, вторую игру и победителя. Для проверки сохранности данных команда
+от Results, зачёт без победителя после первой игры, вторую игру и итогового победителя. Для проверки сохранности данных команда
 перезапуска передаётся последней через `--restart-command`, например командой
 `docker compose ... restart`. Workflow интеграции запускает полный сценарий при
 каждом запуске со своим образом Results и проверяет итоговые таблицы в Chromium после перезапуска.
@@ -91,12 +110,14 @@ Results. Для SSE отключена буферизация прокси. Уч
 ## Полная проверка
 
 Запустите `python tests/Integration/scenario.py --frontend --full` на работающем
-стенде. Сценарий проверяет чтение SQLite сразу после запуска, завершение обеих
+стенде. Сценарий проверяет готовность SQLite при запуске, завершение обеих
 игр, доставку `GameFinalized` и `WinnerDetermined` в Tournament и Scores,
 итоговые 200:196 и победителя в Results и на публичном маршруте frontend.
-С `--browser` сценарий также проверяет отображение зачёта и обеих игр в Chromium.
+С `--browser` сценарий также проверяет зачёт до и после определения победителя, состояния задач и цвета обеих игр в Chromium.
 Для Chromium нужен Playwright и доверие к CA стенда, способ настройки в Linux
-показан в `.github/workflows/integration.yml`.
+показан в `.github/workflows/integration.yml`. Чтобы использовать установленный Chromium или Chrome, задайте `STAND_BROWSER_EXECUTABLE` абсолютным путём к его исполняемому файлу.
+
+Для отдельной HTTP-проверки Results соберите Debug-версию и запустите `python tests/results_http.py`. Она поднимает локальный процесс с временной SQLite и проверяет раздельные турниры, предельное событие `ScoresReady` и признак победителя.
 
 ## Демонстрация преподавателю
 
