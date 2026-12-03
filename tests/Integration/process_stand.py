@@ -1,0 +1,82 @@
+"""Run the integration scenario with built .NET apps on HTTP loopback and temporary SQLite."""
+import argparse
+import contextlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+import yaml
+
+from scenario import STAND, URLS
+
+ROOT = STAND.parents[1]
+APPS = {"tournament": ("Tournament", "Tournament"), "scores": ("Scores.Host", "Scores.Host"),
+        "simulator": ("Simulator", "Simulator"), "results": ("Results", "Results")}
+EXPRESSION = re.compile(r"\$\{([A-Z_]+)(:\?[^}]+|:-[^}]+)?\}")
+
+
+def environment(name, directory, settings, base, demo):
+    config = base["services"][name]["environment"] | demo.get("services", {}).get(name, {}).get("environment", {})
+    projected = {}
+    for key, value in config.items():
+        if key == "SSL_CERT_FILE" or key.startswith("ASPNETCORE_Kestrel__"):
+            continue
+        def setting(match):
+            if match[1] in settings:
+                return settings[match[1]]
+            if match[2] and match[2].startswith(":-"):
+                return match[2][2:]
+            raise KeyError(match[1])
+        value = EXPRESSION.sub(setting, str(value))
+        for service, port in URLS.items():
+            value = value.replace(f"https://{service}:8443", f"http://127.0.0.1:{port}")
+        projected[key] = value.replace("/data/", directory.as_posix() + "/")
+    projected["Urls"] = f"http://127.0.0.1:{URLS[name]}"
+    return os.environ | projected
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--full", action="store_true")
+    parser.add_argument("--configuration", default="Release")
+    options = parser.parse_args()
+    base = yaml.safe_load((ROOT / "compose.yml").read_text(encoding="utf-8"))
+    demo = yaml.safe_load((ROOT / "compose.demo.yml").read_text(encoding="utf-8"))
+    secrets = dict(line.split("=", 1) for line in (STAND / ".env").read_text().splitlines())
+    with tempfile.TemporaryDirectory(prefix="math-stand-process-") as directory, contextlib.ExitStack() as stack:
+        folder = Path(directory)
+        names = APPS.keys() if options.full else ("tournament", "scores", "simulator")
+        logs = {}
+        for name in names:
+            project, assembly = APPS[name]
+            dll = ROOT / "src" / project / "bin" / options.configuration / "net10.0" / (assembly + ".dll")
+            if not dll.is_file():
+                raise FileNotFoundError(dll)
+            file = folder / (name + ".log")
+            logs[name] = file
+            env = environment(name, folder, secrets, base, demo)
+            with file.open("wb") as stream:
+                process = subprocess.Popen([os.environ.get("DOTNET_HOST_PATH", "dotnet"), str(dll)],
+                                           cwd=dll.parent, env=env, stdout=stream, stderr=subprocess.STDOUT)
+            stack.callback(stop, process)
+        scenario = [sys.executable, str(Path(__file__).with_name("scenario.py")), "--plain"]
+        if options.full:
+            scenario.append("--full")
+        result = subprocess.run(scenario)
+        if result.returncode:
+            for name, file in logs.items():
+                print(f"--- {name} ---\n{file.read_text(encoding='utf-8', errors='replace')[-4500:]}", file=sys.stderr)
+        return result.returncode
+
+
+def stop(process):
+    if process.poll() is None:
+        process.kill()
+    process.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

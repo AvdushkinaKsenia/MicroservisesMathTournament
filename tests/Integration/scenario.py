@@ -1,0 +1,247 @@
+"""Exercise Tournament, Scores, Simulator and, in full mode, Results over their real APIs."""
+import argparse
+import contextlib
+import json
+import os
+from pathlib import Path
+import ssl
+import subprocess
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+import uuid
+
+STAND = Path(__file__).resolve().parents[2] / "integration/.stand"
+URLS = {"tournament": 5101, "scores": 5102, "results": 5103, "simulator": 5104, "frontend": 8443}
+
+
+def wait(description, condition, timeout=40):
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        result = condition()
+        if result:
+            return result
+        time.sleep(0.25)
+    raise AssertionError(f"Timed out: {description}")
+
+
+class Stand:
+    def __init__(self, *, plain=False):
+        self.tokens = dict(line.split("=", 1) for line in (STAND / ".env").read_text().splitlines())
+        scheme = "http" if plain else "https"
+        self.context = None if plain else ssl.create_default_context(cafile=str(STAND / "ca.crt"))
+        self.urls = {name: f"{scheme}://localhost:{port}" for name, port in URLS.items()}
+        self.label = "stand-" + uuid.uuid4().hex[:12]
+        self.path = "/tournaments/" + self.label
+        self.board = self.path + "/scoreboard"
+        self.revision = None
+
+    def open(self, service, path, method="GET", token=None, key=None, revision=None, body=None, timeout=7):
+        headers = {}
+        if token:
+            headers["Authorization"] = "Bearer " + self.tokens[token]
+        if key:
+            headers["Idempotency-Key"] = self.label + "-" + key
+        if revision is not None:
+            headers["If-Match"] = f'"{revision}"'
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        request = Request(self.urls[service] + path, method=method, headers=headers,
+                          data=json.dumps(body).encode() if body is not None else None)
+        try:
+            return urlopen(request, context=self.context, timeout=timeout)
+        except HTTPError as error:
+            return error
+
+    def call(self, service, path, **kwargs):
+        with self.open(service, path, **kwargs) as result:
+            data = result.read()
+            return result.status, json.loads(data) if data and "json" in result.headers.get("Content-Type", "") else data
+
+    def healthy(self, service):
+        try:
+            status, _ = self.call(service, "/health/ready" if service == "results" else "/health")
+            return status == 200
+        except (URLError, OSError):
+            return False
+
+    def command(self, suffix, key, *, method="POST", body=None, token="ORGANIZER_TOKEN", expected=200):
+        path = self.path + suffix if key != "create" else "/tournaments"
+        code, result = self.call("tournament", path, method=method, token=token,
+                                 key=key, revision=self.revision, body=body)
+        assert code == expected, (path, code, result)
+        if expected in (200, 201):
+            self.revision = result["revision"]
+
+    def state(self):
+        code, result = self.call("tournament", self.path, token="ORGANIZER_TOKEN")
+        assert code == 200, (code, result)
+        self.revision = result["revision"]
+        return result
+
+    def delivery(self, destination, status):
+        code, response = self.call("tournament", f"/internal/outbox/delivery/{destination}/{status}",
+                                   method="POST", key=f"{destination}-{status}",
+                                   token="OPERATOR_TOKEN", body={"reason": "Integration scenario"})
+        assert code == 202, (code, response)
+
+    def prepare(self):
+        self.command("", "create", expected=201, body={
+            "id": self.label, "name": "Проверка стенда", "starts": "2090-05-01T10:00:00Z",
+            "ends": "2090-05-01T18:00:00Z", "regulation": "SharedCompetition",
+            "jury": ["east_02", "chair-17", "west_41"], "senior": "chair-17", "isDemo": True,
+        })
+        for game in ("g1", "g2"):
+            self.command(f"/games/{game}", f"configure-{game}", method="PUT", body={
+                "id": game, "type": "Math", "solutionSeconds": 6, "appealSeconds": 9,
+                "modifiers": {"normal": 1},
+                "tasks": [{"id": "task", "statement": "Private", "reference": "Answer", "correct": 7, "incorrect": 2}],
+            })
+        self.command("/publish", "publish")
+        for team in ("a", "b"):
+            captain = "captain_" + team
+            self.command("/teams", "register-" + team, token=f"CAPTAIN_{team.upper()}_TOKEN", body={
+                "id": team, "name": "Team " + team, "captain": captain,
+                "members": [captain, team + "1", team + "2", team + "3"],
+            })
+
+    def verify_cap_and_saga(self):
+        code, _ = self.call("tournament", "/internal/diagnostics", token="ORGANIZER_TOKEN")
+        assert code == 403
+        self.delivery("scores", "pause")
+        try:
+            self.command("/start", "start")
+            assert self.state()["status"] == "Running"
+            assert self.call("scores", self.board)[0] == 404
+            code, diagnostics = self.call("tournament", "/internal/diagnostics", token="OPERATOR_TOKEN")
+            assert code == 200 and (diagnostics["outbox"]["ready"] + diagnostics["outbox"]["deferred"]) > 0
+            assert "scores" in diagnostics["pausedDestinations"]
+        finally:
+            self.delivery("scores", "resume")
+        wait("Scores sees committed Tournament start after delivery resumes",
+             lambda: self.call("scores", self.board)[0] == 200)
+
+        self.delivery("forms", "pause")
+        try:
+            self.command("/games/g1/start", "compensate")
+            wait("Saga timeout while Forms delivery is paused",
+                 lambda: self.preparation("g1")["phase"] in ("Compensating", "Compensated"), 35)
+        finally:
+            self.delivery("forms", "resume")
+        compensated = wait("both resources released", lambda: self.phase("g1", "Compensated"))
+        assert compensated["failure"] == "preparation_timeout"
+        assert compensated["scoreboardReleased"] and compensated["formsReleased"]
+        print("PASS: publication, registration, CAP projection recovery and Saga compensation", flush=True)
+
+    def preparation(self, game):
+        code, body = self.call("tournament", f"{self.path}/games/{game}/preparation", token="ORGANIZER_TOKEN")
+        assert code == 200
+        return body
+
+    def phase(self, game, phase):
+        preparation = self.preparation(game)
+        return preparation if preparation["phase"] == phase else None
+
+    def cache_hits(self):
+        code, body = self.call("scores", "/internal/diagnostics", token="SCORES_OPERATOR")
+        assert code == 200, (code, body)
+        return body["cache"]["hits"]
+
+    def next_snapshot(self, stream, version=-1):
+        while line := stream.readline():
+            if line.startswith(b"data: "):
+                snapshot = json.loads(line[6:])
+                if snapshot["version"] > version:
+                    return snapshot
+        raise AssertionError("The scoreboard SSE stream closed before an updated snapshot")
+
+    def game(self, number, edge):
+        game = f"g{number}"
+        self.state()
+        self.command(f"/games/{game}/start", "start-" + game)
+        attempt = wait("Saga success", lambda: self.phase(game, "Succeeded"))
+        with self.open(edge, self.score_route(edge) + "/stream", timeout=25) as stream:
+            assert stream.status == 200 and "text/event-stream" in stream.headers["Content-Type"]
+            before = self.next_snapshot(stream)
+            hits = self.cache_hits()
+            code, board = self.call(edge, self.score_route(edge))
+            assert code == 200 and board["version"] >= before["version"]
+            assert self.cache_hits() > hits
+            code, body = self.call("tournament", f"{self.path}/games/{game}/fixture",
+                                   method="POST", token="ORGANIZER_TOKEN")
+            assert code == 202, (code, body)
+            code, body = self.call("tournament", f"{self.path}/games/{game}/fixture",
+                                   method="POST", token="ORGANIZER_TOKEN")
+            assert code == 202, (code, body)
+            snapshot = self.next_snapshot(stream, before["version"])
+            assert snapshot["version"] > before["version"]
+
+        scored = wait("public Scores snapshot with closed windows and points", lambda: self.scored(number))
+        assert [row["score"] for row in scored["rows"]] == [7, 2], scored
+        print(f"PASS: {game} Saga, repeat fixture, scores, cache and SSE, attempt {attempt['attemptId']}", flush=True)
+
+    def score_route(self, service):
+        return ("/scores-api" if service == "frontend" else "") + self.board
+
+    def scored(self, number):
+        code, board = self.call("scores", self.board)
+        if code != 200:
+            return None
+        game = board["games"][number - 1]
+        return game if game["status"] in ("Scored", "Finalized") else None
+
+    def game_finalized(self, number):
+        game = f"g{number}"
+        path = "/api" + self.path + f"/games/{game}/results"
+        code, body = self.call("results", path)
+        assert code < 500, (path, code, body)
+        if code != 200:
+            return None
+        assert [(row["score"], row["place"], row["points"]) for row in body["results"]] == [(7, 1, 100), (2, 2, 98)]
+        return self.state()["games"][number - 1]["status"] == "Completed"
+
+
+def main(args):
+    stand = Stand(plain=args.plain)
+    for service in ("tournament", "scores", "simulator") + (("frontend",) if args.frontend else ()):
+        wait(f"{service} healthy", lambda: stand.healthy(service))
+    if args.frontend:
+        with stand.open("frontend", "/") as page:
+            assert page.status == 200 and b'/integration/results.js' in page.read()
+        with stand.open("frontend", "/integration/results.js") as asset:
+            assert asset.status == 200 and b"EventSource" in asset.read()
+        assert stand.call("frontend", "/internal/diagnostics")[0] == 404
+    stand.prepare()
+    stand.verify_cap_and_saga()
+    edge = "frontend" if args.frontend else "scores"
+    stand.game(1, edge)
+    if not args.full:
+        return
+    wait("Results ready", lambda: stand.healthy("results"))
+    wait("GameFinalized reaches Tournament", lambda: stand.game_finalized(1))
+    stand.game(2, edge)
+    wait("GameFinalized reaches Tournament for second game", lambda: stand.game_finalized(2))
+    wait("WinnerDetermined reaches Tournament", lambda: stand.state()["status"] == "Completed")
+    path = "/api" + stand.path + "/standings"
+    status, official = stand.call("results", path)
+    assert status == 200 and official["status"] == "Completed"
+    assert [row["totalPoints"] for row in official["standings"]] == [200, 196]
+    assert [row["teamId"] for row in official["standings"] if row["isWinner"]] == ["a"]
+    if args.frontend:
+        assert stand.call("frontend", "/results-api" + path) == (200, official)
+    if args.restart_command:
+        subprocess.run(args.restart_command, check=True)
+        for service in ("tournament", "scores", "results", "simulator"):
+            wait(f"{service} healthy after restart", lambda: stand.healthy(service))
+        assert stand.call("results", path) == (200, official)
+        assert stand.state()["status"] == "Completed"
+    print("PASS: official game results, next game, final standings and winner", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--full", action="store_true", help="Require Results and official tournament finalization")
+    parser.add_argument("--frontend", action="store_true", help="Check gateway HTML, public routes and SSE")
+    parser.add_argument("--plain", action="store_true", help="Use HTTP loopback for native processes")
+    parser.add_argument("--restart-command", nargs=argparse.REMAINDER, help="Restart services before checking persisted results")
+    main(parser.parse_args())

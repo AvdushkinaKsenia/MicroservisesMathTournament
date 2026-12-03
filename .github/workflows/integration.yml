@@ -1,0 +1,80 @@
+name: Check integration stand
+
+on:
+  push:
+    branches: [feature/integration]
+  pull_request:
+    paths:
+      - compose.yml
+      - compose.demo.yml
+      - integration/**
+      - tests/Integration/**
+      - .github/workflows/integration.yml
+  workflow_dispatch:
+    inputs:
+      results_image:
+        description: "Published Debian-based Results image for the full check"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    env:
+      RESULTS_IMAGE: ${{ inputs.results_image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Assemble pinned open PRs
+        run: |
+          git config user.name "Integration CI"
+          git config user.email "integration-ci@example.invalid"
+          git switch -c local/integration-ci
+          python3 integration/assemble.py
+      - name: Build assembled solution
+        run: dotnet build MathTournament.sln -c Release
+      - name: Contracts and participant checks
+        env:
+          SCORES_CONFIGURATION: Release
+          SCORES_TOURNAMENT_DLL: src/Tournament/bin/Release/net10.0/Tournament.dll
+        run: |
+          dotnet run --project tests/Contracts.Checks -c Release --no-build
+          dotnet test tests/Tournament.UnitTests -c Release --no-build
+          dotnet test tests/Scores.UnitTests -c Release --no-build
+          python3 -B tests/Scores.Checks/check_tournament_peer.py
+          python3 -B tests/Scores.Checks/check_simulator_replay.py
+          dotnet run --project tests/Results.Checks -c Release --no-build
+      - name: Validate Compose and build images
+        run: |
+          python3 integration/init.py
+          docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo --profile results config --quiet
+          if [ -n "$RESULTS_IMAGE" ]; then
+            docker pull "$RESULTS_IMAGE"
+            python3 integration/build-images.py --results-image "$RESULTS_IMAGE"
+          else
+            python3 integration/build-images.py
+          fi
+      - name: Run the real service scenario
+        run: |
+          stand=(docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo)
+          if [ -n "$RESULTS_IMAGE" ]; then
+            stand+=(--profile results)
+            "${stand[@]}" up -d --wait
+            python3 tests/Integration/scenario.py --frontend --full --restart-command "${stand[@]}" restart
+          else
+            "${stand[@]}" up -d --wait
+            python3 tests/Integration/scenario.py --frontend
+          fi
+      - name: Stop stand
+        if: always()
+        run: |
+          if [ -f integration/.stand/.env ]; then
+            docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo --profile results down
+          fi
