@@ -8,7 +8,8 @@ namespace MathTournament.ResultsService.Application.Processing;
 
 public sealed class GameFinalizer(
     ResultsDbContext db,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    TournamentFinalizer tournamentFinalizer)
 {
     private static readonly JsonSerializerOptions JsonOptions =
         new(JsonSerializerDefaults.Web);
@@ -33,7 +34,6 @@ public sealed class GameFinalizer(
             return;
         }
 
-        // Для финализации необходимы все три события.
         if (!game.SolutionsClosed
             || !game.AppealsClosed
             || !game.ScoresReady)
@@ -65,7 +65,6 @@ public sealed class GameFinalizer(
                 "Scores snapshot contains no results.");
         }
 
-        // Сортируем команды по убыванию счёта.
         var sortedRows = scoresReady.Rows
             .OrderByDescending(x => x.Score)
             .ThenBy(x => x.TeamId, StringComparer.Ordinal)
@@ -80,8 +79,6 @@ public sealed class GameFinalizer(
         {
             var row = sortedRows[index];
 
-            // Одинаковый счёт означает одинаковое место.
-            // Например: 1, 1, 3.
             if (previousScore is null || row.Score != previousScore)
             {
                 currentPlace = index + 1;
@@ -100,12 +97,10 @@ public sealed class GameFinalizer(
 
         var now = timeProvider.GetUtcNow();
 
-        // Сохраняем результаты каждой команды.
         foreach (var standing in standings)
         {
             db.GameResults.Add(new GameResultEntity
             {
-                // Id имеет тип long и генерируется базой данных.
                 TournamentId = tournamentId,
                 GameId = gameId,
                 TeamId = standing.TeamId,
@@ -120,7 +115,6 @@ public sealed class GameFinalizer(
         game.FinalizedAtUtc = now.UtcDateTime;
         game.UpdatedAtUtc = now.UtcDateTime;
 
-        // Формируем событие GameFinalized.
         var envelope = new EventEnvelope<Standing[]>(
             Id: Guid.NewGuid().ToString("N"),
             Version: 1,
@@ -133,11 +127,6 @@ public sealed class GameFinalizer(
             CausationId: causationId,
             Data: standings.ToArray());
 
-        var payloadJson = JsonSerializer.Serialize(
-            envelope,
-            JsonOptions);
-
-        // Записываем событие в Outbox.
         db.OutboxMessages.Add(new OutboxMessageEntity
         {
             Id = envelope.Id,
@@ -148,15 +137,22 @@ public sealed class GameFinalizer(
             GameId = envelope.GameId,
             CorrelationId = envelope.CorrelationId,
             CausationId = envelope.CausationId,
-            PayloadJson = payloadJson,
+            PayloadJson = JsonSerializer.Serialize(
+                envelope,
+                JsonOptions),
             Status = OutboxStatuses.Pending,
             Attempts = 0,
             CreatedAtUtc = now.UtcDateTime,
             NextAttemptAtUtc = now.UtcDateTime
         });
 
-        // Результаты, статус игры и Outbox сохраняются вместе.
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+
+        // Пересчитываем общую таблицу после фиксации результата игры.
+        await tournamentFinalizer.RecalculateAsync(
+            tournamentId,
+            envelope.Id,
+            cancellationToken);
     }
 }

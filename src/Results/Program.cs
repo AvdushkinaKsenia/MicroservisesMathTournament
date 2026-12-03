@@ -35,6 +35,8 @@ builder.Services.AddHostedService<InboxBackgroundService>();
 
 builder.Services.AddScoped<GameFinalizer>();
 
+builder.Services.AddScoped<TournamentFinalizer>();
+
 // Определяем путь к SQLite.
 var databasePath =
     builder.Configuration["Results:DatabasePath"]
@@ -64,6 +66,8 @@ builder.Services.AddDbContext<ResultsDbContext>(options =>
     options.UseSqlite(connectionString));
 
 var app = builder.Build();
+
+app.MapEventEndpoints();
 
 // Централизованная обработка непредвиденных ошибок.
 // При возникновении исключения запрос перенаправляется на /error.
