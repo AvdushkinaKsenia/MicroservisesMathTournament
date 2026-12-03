@@ -1,0 +1,50 @@
+using System.Text.Json;
+using MathTournament.Contracts;
+
+PublicTeam[] teams = [new("team-a", "Команда А"), new("team-b", "Команда Б")];
+string[] games = ["game-1", "game-2"];
+
+Check(TournamentStartedForScores.MessageType,
+    new TournamentStartedForScores("Арена", teams, games, ["jury-a", "jury-b"], "jury-b"),
+    "name", "teams", "gameIds", "juryIds", "seniorJuryId");
+
+Check(TournamentStartedForResults.MessageType,
+    new TournamentStartedForResults(teams, games, "SharedCompetition"),
+    "teams", "gameIds", "tiePolicy");
+
+Check(TournamentStartedForSimulator.MessageType,
+    new TournamentStartedForSimulator(["team-a", "team-b"], games),
+    "teamIds", "gameIds");
+
+Console.WriteLine("All three tournament-start wire contracts passed.");
+
+static void Check<T>(string messageType, T data, params string[] expectedDataFields)
+{
+    var message = new EventEnvelope<T>(
+        Guid.NewGuid().ToString("N"), 1, messageType, "tournament",
+        "cup", null, DateTimeOffset.UtcNow, "cup", null, data);
+
+    var json = JsonSerializer.Serialize(message);
+    using var document = JsonDocument.Parse(json);
+    var root = document.RootElement;
+
+    CheckFields(root, "id", "version", "type", "producer", "tournamentId",
+        "gameId", "occurredAt", "correlationId", "causationId", "data");
+
+    var body = root.GetProperty("data");
+    CheckFields(body, expectedDataFields);
+    if (body.TryGetProperty("teams", out var teams))
+        foreach (var team in teams.EnumerateArray())
+            CheckFields(team, "id", "name");
+
+    var restored = JsonSerializer.Deserialize<EventEnvelope<T>>(json);
+    if (restored is null || JsonSerializer.Serialize(restored) != json)
+        throw new InvalidOperationException($"Round-trip failed for {messageType}.");
+}
+
+static void CheckFields(JsonElement element, params string[] expected)
+{
+    var actual = element.EnumerateObject().Select(property => property.Name);
+    if (!actual.Order(StringComparer.Ordinal).SequenceEqual(expected.Order(StringComparer.Ordinal)))
+        throw new InvalidOperationException($"Unexpected JSON properties: {element}.");
+}

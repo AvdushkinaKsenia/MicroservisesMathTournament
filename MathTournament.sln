@@ -1,10 +1,22 @@
 Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Shared.Contracts", "src\Shared.Contracts\Shared.Contracts.csproj", "{A29E9C45-07DA-4558-870C-E7102803AFBC}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Contracts.Checks", "tests\Contracts.Checks\Contracts.Checks.csproj", "{FA8B5C98-FD80-475D-832D-8B1967957D4A}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
 		Release|Any CPU = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{A29E9C45-07DA-4558-870C-E7102803AFBC}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A29E9C45-07DA-4558-870C-E7102803AFBC}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A29E9C45-07DA-4558-870C-E7102803AFBC}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A29E9C45-07DA-4558-870C-E7102803AFBC}.Release|Any CPU.Build.0 = Release|Any CPU
+		{FA8B5C98-FD80-475D-832D-8B1967957D4A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{FA8B5C98-FD80-475D-832D-8B1967957D4A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{FA8B5C98-FD80-475D-832D-8B1967957D4A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{FA8B5C98-FD80-475D-832D-8B1967957D4A}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal
