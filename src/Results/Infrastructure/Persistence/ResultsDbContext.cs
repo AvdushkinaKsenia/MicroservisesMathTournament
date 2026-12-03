@@ -1,4 +1,3 @@
-
 using Microsoft.EntityFrameworkCore;
 
 namespace MathTournament.ResultsService.Infrastructure.Persistence;
@@ -25,6 +24,9 @@ public sealed class ResultsDbContext(
     public DbSet<TournamentStandingEntity> TournamentStandings =>
         Set<TournamentStandingEntity>();
 
+    public DbSet<InboxResolutionAuditEntity> InboxResolutionAudits =>
+        Set<InboxResolutionAuditEntity>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -35,6 +37,7 @@ public sealed class ResultsDbContext(
         ConfigureGames(modelBuilder);
         ConfigureGameResults(modelBuilder);
         ConfigureTournamentStandings(modelBuilder);
+        ConfigureInboxResolutionAudits(modelBuilder);
     }
 
     private static void ConfigureInbox(ModelBuilder modelBuilder)
@@ -64,6 +67,7 @@ public sealed class ResultsDbContext(
         });
 
         entity.HasIndex(x => x.ReceivedAtUtc);
+
         entity.HasIndex(x => x.Fingerprint);
     }
 
@@ -184,5 +188,33 @@ public sealed class ResultsDbContext(
             x.TournamentId,
             x.Place
         });
+    }
+
+    private static void ConfigureInboxResolutionAudits(
+        ModelBuilder modelBuilder)
+    {
+        var entity = modelBuilder.Entity<InboxResolutionAuditEntity>();
+
+        entity.ToTable("InboxResolutionAudits");
+
+        entity.HasKey(x => x.Id);
+
+        entity.Property(x => x.InboxMessageId)
+            .HasMaxLength(200)
+            .IsRequired();
+
+        entity.Property(x => x.OperatorName)
+            .HasMaxLength(200)
+            .IsRequired();
+
+        entity.Property(x => x.Action)
+            .HasMaxLength(50)
+            .IsRequired();
+
+        entity.Property(x => x.Reason)
+            .HasMaxLength(1000)
+            .IsRequired();
+
+        entity.HasIndex(x => x.InboxMessageId);
     }
 }

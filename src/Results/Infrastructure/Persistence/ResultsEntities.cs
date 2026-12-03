@@ -1,4 +1,3 @@
-
 namespace MathTournament.ResultsService.Infrastructure.Persistence;
 
 // Статус обработки входящего события.
@@ -7,6 +6,7 @@ public static class InboxStatuses
     public const string Pending = "Pending";
     public const string Processed = "Processed";
     public const string Quarantined = "Quarantined";
+    public const string Resolved = "Resolved";
 }
 
 // Статус доставки исходящего события.
@@ -169,4 +169,20 @@ public sealed class TournamentStandingEntity
     public int Place { get; set; }
 
     public bool IsWinner { get; set; }
+}
+
+// Аудит ручных решений оператора по событиям Inbox Quarantine.
+public sealed class InboxResolutionAuditEntity
+{
+    public long Id { get; set; }
+
+    public required string InboxMessageId { get; set; }
+
+    public required string OperatorName { get; set; }
+
+    public required string Action { get; set; }
+
+    public required string Reason { get; set; }
+
+    public DateTime CreatedAtUtc { get; set; }
 }

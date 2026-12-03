@@ -1,6 +1,6 @@
-
 using System.Text.Json;
 using MathTournament.Contracts;
+using MathTournament.ResultsService.Domain;
 using MathTournament.ResultsService.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -21,6 +21,22 @@ public sealed class TournamentFinalizer(
         await using var transaction =
             await db.Database.BeginTransactionAsync(cancellationToken);
 
+        await RecalculateInTransactionAsync(
+            tournamentId,
+            causationId,
+            cancellationToken);
+
+        await db.SaveChangesAsync(cancellationToken);
+
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    // Вызывается GameFinalizer внутри его транзакции.
+    public async Task RecalculateInTransactionAsync(
+        string tournamentId,
+        string causationId,
+        CancellationToken cancellationToken)
+    {
         var tournament = await db.Tournaments
             .FirstOrDefaultAsync(
                 x => x.TournamentId == tournamentId,
@@ -28,7 +44,6 @@ public sealed class TournamentFinalizer(
 
         if (tournament is null || tournament.Status == "Completed")
         {
-            await transaction.RollbackAsync(cancellationToken);
             return;
         }
 
@@ -39,7 +54,6 @@ public sealed class TournamentFinalizer(
 
         if (expectedGameIds.Length == 0)
         {
-            await transaction.RollbackAsync(cancellationToken);
             return;
         }
 
@@ -50,25 +64,25 @@ public sealed class TournamentFinalizer(
             .Select(x => x.GameId)
             .ToListAsync(cancellationToken);
 
-        // Пока не завершены все игры, победителя определять рано.
-        if (!expectedGameIds.All(
-                id => finalizedGameIds.Contains(id, StringComparer.Ordinal)))
-        {
-            await RebuildStandingsAsync(
-                tournamentId,
-                tournament.ExpectedTeamIdsJson,
-                cancellationToken);
-
-            await db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-            return;
-        }
-
         await RebuildStandingsAsync(
             tournamentId,
             tournament.ExpectedTeamIdsJson,
             cancellationToken);
 
+        // Сохраняем строки, которые могли быть только что добавлены.
+        await db.SaveChangesAsync(cancellationToken);
+
+        var allGamesFinalized = expectedGameIds.All(
+            id => finalizedGameIds.Contains(
+                id,
+                StringComparer.Ordinal));
+
+        if (!allGamesFinalized)
+        {
+            return;
+        }
+
+        // Все строки таблицы уже сохранены в БД.
         var standings = await db.TournamentStandings
             .Where(x => x.TournamentId == tournamentId)
             .OrderBy(x => x.Place)
@@ -88,7 +102,6 @@ public sealed class TournamentFinalizer(
         tournament.Status = "Completed";
         tournament.CompletedAtUtc = now.UtcDateTime;
 
-        // Формируем итоговое событие турнира.
         var envelope = new EventEnvelope<Standing[]>(
             Id: Guid.NewGuid().ToString("N"),
             Version: 1,
@@ -121,7 +134,6 @@ public sealed class TournamentFinalizer(
         });
 
         await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
     }
 
     private async Task RebuildStandingsAsync(
@@ -148,6 +160,24 @@ public sealed class TournamentFinalizer(
             x => x.TeamId,
             StringComparer.Ordinal);
 
+        // Каждая зарегистрированная команда включается в таблицу,
+        // даже если она пока не набрала очков.
+        var teamTotals = teamIds
+            .Select(teamId =>
+            {
+                totalsByTeam.TryGetValue(teamId, out var total);
+
+                return new TournamentTeamTotal(
+                    TeamId: teamId,
+                    TotalScore: total?.TotalScore ?? 0m,
+                    TotalPoints: total?.TotalPoints ?? 0);
+            })
+            .ToArray();
+
+        // Расчёт накопительных мест выполняется в Domain.
+        var calculated = RankingCalculator
+            .CalculateTournament(teamTotals);
+
         var existing = await db.TournamentStandings
             .Where(x => x.TournamentId == tournamentId)
             .ToListAsync(cancellationToken);
@@ -156,42 +186,16 @@ public sealed class TournamentFinalizer(
             x => x.TeamId,
             StringComparer.Ordinal);
 
-        var calculated = teamIds
-            .Select(teamId =>
-            {
-                totalsByTeam.TryGetValue(teamId, out var total);
-
-                return new
-                {
-                    TeamId = teamId,
-                    TotalScore = total?.TotalScore ?? 0m,
-                    TotalPoints = total?.TotalPoints ?? 0
-                };
-            })
-            .OrderByDescending(x => x.TotalPoints)
-            .ThenBy(x => x.TeamId, StringComparer.Ordinal)
-            .ToList();
-
-        var previousPoints = int.MinValue;
-        var currentPlace = 0;
-
-        for (var index = 0; index < calculated.Count; index++)
+        foreach (var item in calculated)
         {
-            var item = calculated[index];
-
-            if (item.TotalPoints != previousPoints)
-            {
-                currentPlace = index + 1;
-            }
-
             if (existingByTeam.TryGetValue(
                     item.TeamId,
                     out var standing))
             {
                 standing.TotalScore = item.TotalScore;
                 standing.TotalPoints = item.TotalPoints;
-                standing.Place = currentPlace;
-                standing.IsWinner = currentPlace == 1;
+                standing.Place = item.Place;
+                standing.IsWinner = item.IsWinner;
             }
             else
             {
@@ -202,12 +206,10 @@ public sealed class TournamentFinalizer(
                         TeamId = item.TeamId,
                         TotalScore = item.TotalScore,
                         TotalPoints = item.TotalPoints,
-                        Place = currentPlace,
-                        IsWinner = currentPlace == 1
+                        Place = item.Place,
+                        IsWinner = item.IsWinner
                     });
             }
-
-            previousPoints = item.TotalPoints;
         }
     }
 }

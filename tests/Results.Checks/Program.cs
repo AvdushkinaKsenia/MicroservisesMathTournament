@@ -1,3 +1,4 @@
+
 using System.Net;
 using MathTournament.ResultsService.Infrastructure.Outbox;
 using MathTournament.ResultsService.Infrastructure.Persistence;
@@ -164,15 +165,18 @@ internal static class OutboxChecks
             Path.GetTempPath(),
             $"results-outbox-{Guid.NewGuid():N}.db");
 
+        var connectionString =
+            new SqliteConnectionStringBuilder
+            {
+                DataSource = path,
+                ForeignKeys = true,
+
+                // Не оставляем соединение с файлом в пуле SQLite.
+                Pooling = false
+            }.ToString();
+
         try
         {
-            var connectionString =
-                new SqliteConnectionStringBuilder
-                {
-                    DataSource = path,
-                    ForeignKeys = true
-                }.ToString();
-
             string eventId;
 
             // Первый контекст: создаём базу и сохраняем сообщение.
@@ -189,7 +193,7 @@ internal static class OutboxChecks
                 await using var firstContext =
                     new ResultsDbContext(firstOptions);
 
-                await firstContext.Database.EnsureCreatedAsync();
+                await firstContext.Database.MigrateAsync();
 
                 var pending = CreateMessage();
                 eventId = pending.Id;
@@ -254,6 +258,9 @@ internal static class OutboxChecks
         }
         finally
         {
+            // Закрываем оставшиеся пулы SQLite перед удалением файла.
+            SqliteConnection.ClearAllPools();
+
             if (File.Exists(path))
             {
                 File.Delete(path);
@@ -368,7 +375,7 @@ internal sealed class TestDatabase : IAsyncDisposable
 
         var context = new ResultsDbContext(options);
 
-        await context.Database.EnsureCreatedAsync();
+        await context.Database.MigrateAsync();
 
         return new TestDatabase(connection, context);
     }

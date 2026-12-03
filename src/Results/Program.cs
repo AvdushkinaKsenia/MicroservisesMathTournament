@@ -125,6 +125,7 @@ await using (var scope = app.Services.CreateAsyncScope())
 app.MapEventEndpoints();
 app.MapResultsEndpoints();
 app.MapOutboxEndpoints();
+app.MapQuarantineEndpoints();
 
 app.MapOpenApi();
 

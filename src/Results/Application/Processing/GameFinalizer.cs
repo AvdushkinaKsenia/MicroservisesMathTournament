@@ -1,6 +1,6 @@
-
 using System.Text.Json;
 using MathTournament.Contracts;
+using MathTournament.ResultsService.Domain;
 using MathTournament.ResultsService.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -65,35 +65,43 @@ public sealed class GameFinalizer(
                 "Scores snapshot contains no results.");
         }
 
-        var sortedRows = scoresReady.Rows
-            .OrderByDescending(x => x.Score)
-            .ThenBy(x => x.TeamId, StringComparer.Ordinal)
-            .ToList();
+        // Проверяем полный состав команд турнира.
+        var expectedTeamIdsJson = await db.Tournaments
+            .Where(x => x.TournamentId == tournamentId)
+            .Select(x => x.ExpectedTeamIdsJson)
+            .FirstOrDefaultAsync(cancellationToken);
 
-        var standings = new List<Standing>();
-
-        decimal? previousScore = null;
-        var currentPlace = 0;
-
-        for (var index = 0; index < sortedRows.Count; index++)
+        if (expectedTeamIdsJson is null)
         {
-            var row = sortedRows[index];
-
-            if (previousScore is null || row.Score != previousScore)
-            {
-                currentPlace = index + 1;
-            }
-
-            var points = 100 - 2 * (currentPlace - 1);
-
-            standings.Add(new Standing(
-                TeamId: row.TeamId,
-                Score: row.Score,
-                Place: currentPlace,
-                Points: points));
-
-            previousScore = row.Score;
+            throw new InvalidOperationException(
+                "Tournament projection is missing.");
         }
+
+        var expectedTeamIds =
+            JsonSerializer.Deserialize<string[]>(
+                expectedTeamIdsJson,
+                JsonOptions) ?? [];
+
+        var receivedTeamIds = scoresReady.Rows
+            .Select(x => x.TeamId)
+            .ToArray();
+
+        if (receivedTeamIds.Length != expectedTeamIds.Length
+            || receivedTeamIds
+                .Distinct(StringComparer.Ordinal)
+                .Count() != receivedTeamIds.Length
+            || !expectedTeamIds
+                .ToHashSet(StringComparer.Ordinal)
+                .SetEquals(receivedTeamIds))
+        {
+            throw new InvalidOperationException(
+                "Scores snapshot must contain exactly one row for every registered team.");
+        }
+
+        // Чистый расчёт мест вынесен в Domain.
+        var standings = RankingCalculator
+            .CalculateGame(scoresReady.Rows)
+            .ToArray();
 
         var now = timeProvider.GetUtcNow();
 
@@ -125,7 +133,7 @@ public sealed class GameFinalizer(
             OccurredAt: now,
             CorrelationId: tournamentId,
             CausationId: causationId,
-            Data: standings.ToArray());
+            Data: standings);
 
         db.OutboxMessages.Add(new OutboxMessageEntity
         {
@@ -146,13 +154,19 @@ public sealed class GameFinalizer(
             NextAttemptAtUtc = now.UtcDateTime
         });
 
+        // Сохраняем изменения внутри транзакции,
+        // чтобы пересчёт турнира увидел финализированную игру.
         await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
 
-        // Пересчитываем общую таблицу после фиксации результата игры.
-        await tournamentFinalizer.RecalculateAsync(
+        // Пересчитываем накопительную таблицу и итог турнира
+        // в рамках той же транзакции.
+        await tournamentFinalizer.RecalculateInTransactionAsync(
             tournamentId,
             envelope.Id,
             cancellationToken);
+
+        await db.SaveChangesAsync(cancellationToken);
+
+        await transaction.CommitAsync(cancellationToken);
     }
 }
