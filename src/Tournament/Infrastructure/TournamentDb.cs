@@ -8,6 +8,8 @@ internal sealed class TournamentDb(DbContextOptions<TournamentDb> options) : DbC
     internal DbSet<Tournament> Tournaments => Set<Tournament>();
     internal DbSet<CommandReceipt> Receipts => Set<CommandReceipt>();
     internal DbSet<OutboxMessage> Outbox => Set<OutboxMessage>();
+    internal DbSet<OutboxOperation> OutboxOperations => Set<OutboxOperation>();
+    internal DbSet<DeliveryPause> DeliveryPauses => Set<DeliveryPause>();
     internal DbSet<InboxMessage> Inbox => Set<InboxMessage>();
     internal DbSet<TournamentOutcome> Outcomes => Set<TournamentOutcome>();
     internal DbSet<PreparationAttempt> Preparations => Set<PreparationAttempt>();
@@ -56,6 +58,10 @@ internal sealed class TournamentDb(DbContextOptions<TournamentDb> options) : DbC
         var outbox = model.Entity<OutboxMessage>().ToTable("outbox");
         outbox.HasKey(item => item.Id);
         outbox.HasIndex(item => new { item.Destination, item.SentAt, item.DeadLetteredAt, item.NextAttemptUnixMs });
+        model.Entity<DeliveryPause>().ToTable("delivery_pauses").HasKey(item => item.Destination);
+        var operation = model.Entity<OutboxOperation>().ToTable("outbox_operations");
+        operation.HasKey(item => item.Id);
+        operation.HasIndex(item => new { item.Actor, item.Key }).IsUnique();
     }
 }
 
@@ -75,4 +81,18 @@ internal sealed record OutboxMessage(string Id, string TournamentId, string Dest
     public int Attempts { get; set; }
     public long NextAttemptUnixMs { get; set; }
     public string? LastError { get; set; }
+}
+
+internal sealed record DeliveryPause(string Destination);
+
+internal sealed class OutboxOperation
+{
+    public long Id { get; set; }
+    public required string Actor { get; init; }
+    public required string Key { get; init; }
+    public required string Action { get; init; }
+    public required string Target { get; init; }
+    public required string Reason { get; init; }
+    public required DateTimeOffset OccurredAt { get; init; }
+    public string? PreviousError { get; init; }
 }

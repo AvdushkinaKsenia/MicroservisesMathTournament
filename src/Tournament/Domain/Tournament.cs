@@ -6,6 +6,7 @@ internal sealed class Tournament
 {
     public required string Id { get; init; }
     public required string Organizer { get; init; }
+    public bool IsDemo { get; init; }
     public string Name { get; set; } = "";
     public string Regulation { get; set; } = "";
     public string Senior { get; set; } = "";

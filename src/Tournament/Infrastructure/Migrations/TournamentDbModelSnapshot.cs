@@ -226,6 +226,9 @@ namespace MathTournament.TournamentService.Infrastructure.Migrations
                     b.Property<DateTimeOffset>("Ends")
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("IsDemo")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -279,6 +282,16 @@ namespace MathTournament.TournamentService.Infrastructure.Migrations
                     b.HasKey("Actor", "Key");
 
                     b.ToTable("command_receipts", (string)null);
+                });
+
+            modelBuilder.Entity("MathTournament.TournamentService.Infrastructure.DeliveryPause", b =>
+                {
+                    b.Property<string>("Destination")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Destination");
+
+                    b.ToTable("delivery_pauses", (string)null);
                 });
 
             modelBuilder.Entity("MathTournament.TournamentService.Infrastructure.InboxMessage", b =>
@@ -335,6 +348,46 @@ namespace MathTournament.TournamentService.Infrastructure.Migrations
                     b.HasIndex("Destination", "SentAt", "DeadLetteredAt", "NextAttemptUnixMs");
 
                     b.ToTable("outbox", (string)null);
+                });
+
+            modelBuilder.Entity("MathTournament.TournamentService.Infrastructure.OutboxOperation", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Key")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset>("OccurredAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PreviousError")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Target")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Actor", "Key")
+                        .IsUnique();
+
+                    b.ToTable("outbox_operations", (string)null);
                 });
 
             modelBuilder.Entity("MathTournament.TournamentService.Infrastructure.TournamentOutcome", b =>

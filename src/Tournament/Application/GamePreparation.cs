@@ -22,6 +22,9 @@ internal sealed class GamePreparation(
         Rules.Ensure(peers.Find(IntegrationPeers.Scores) is not null && peers.Find(IntegrationPeers.Forms) is not null,
             "game_preparation_peers_required", 503);
 
+        Rules.Ensure(peers.Find(IntegrationPeers.Simulator) is null || tournament.IsDemo,
+            "demo_provider_requires_demo_tournament");
+
         var deadline = clock.GetUtcNow().AddSeconds(Math.Clamp(
             configuration.GetValue("TournamentIntegration:PreparationTimeoutSeconds", 15), 1, 120));
         var attempt = new PreparationAttempt

@@ -50,6 +50,8 @@ internal sealed class TournamentDeliveryWorker(
             var peer = peers.Find(destination)!;
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<TournamentDb>();
+            if (await IsPaused())
+                return;
             var now = clock.GetUtcNow().ToUnixTimeMilliseconds();
             var batch = await db.Outbox
                 .Where(item => item.Destination == destination && item.SentAt == null &&
@@ -62,9 +64,13 @@ internal sealed class TournamentDeliveryWorker(
             using var client = clients.CreateClient(ClientName);
             foreach (var item in batch)
             {
+                if (await IsPaused())
+                    break;
                 await Send(client, peer, item, ct);
                 await db.SaveChangesAsync(ct);
             }
+
+            Task<bool> IsPaused() => db.DeliveryPauses.AnyAsync(item => item.Destination == destination, ct);
         }
         catch (Exception error) when (!ct.IsCancellationRequested)
         {

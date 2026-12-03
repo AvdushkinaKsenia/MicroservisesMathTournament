@@ -155,7 +155,7 @@ function render() {
     connection.className = `connection ${state.loading ? '' : state.error ? 'offline' : 'online'}`;
     connection.lastChild.textContent = state.loading ? 'Подключение' : state.error ? 'Ошибка обновления' : 'Tournament на связи';
 
-    const role = organizer() ? 'Организатор' : captain() ? 'Капитан' : 'Зритель';
+    const role = organizer() ? 'Организатор' : captain() ? 'Капитан' : state.account?.role === 'Operator' ? 'Оператор' : 'Зритель';
     $('#account-name').textContent = state.account?.id ?? role;
     $('#account-role').textContent = state.account ? role : 'Войти в Tournament';
     $('#account-button .avatar').textContent = role[0];
@@ -249,7 +249,7 @@ function showModal(title, html, action, { label = 'Сохранить', eyebrow 
 
 function accountModal() {
     showModal('Войти в Tournament', `
-        ${input('Токен Organizer или Captain', 'token', '', 'password', 'required autocomplete="off" maxlength="256"')}
+        ${input('Токен доступа к Tournament', 'token', '', 'password', 'required autocomplete="off" maxlength="256"')}
         <p class="form-note">Токен выдает администратор Tournament. После закрытия или обновления страницы потребуется войти снова.</p>
         ${state.account ? '<button type="button" class="button secondary" id="sign-out">Выйти из учётной записи</button>' : ''}
     `, async () => {

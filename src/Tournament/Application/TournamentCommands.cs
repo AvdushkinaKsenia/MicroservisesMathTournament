@@ -21,7 +21,8 @@ internal sealed class TournamentCommands(
             Rules.Ensure(!await db.Tournaments.AnyAsync(tournament => tournament.Id == request.Id, ct),
                 "tournament_exists");
 
-            var tournament = new Tournament { Id = request.Id!, Organizer = context.Actor };
+            Rules.Ensure(!request.IsDemo || configuration.GetValue<bool>("Demo:Enabled"), "demo_disabled", 404);
+            var tournament = new Tournament { Id = request.Id!, Organizer = context.Actor, IsDemo = request.IsDemo };
             tournament.Configure(new Settings(request.Name, request.Starts, request.Ends,
                 request.Regulation ?? "", request.Jury, request.Senior));
             db.Tournaments.Add(tournament);
@@ -126,9 +127,12 @@ internal sealed class TournamentCommands(
                 .Order(StringComparer.Ordinal).ToArray(), tournament.Senior));
         Enqueue("results", TournamentStartedForResults.MessageType,
             new TournamentStartedForResults(teams, gameIds, "SharedCompetition"));
-        if (configuration.GetValue<bool>("Demo:Enabled"))
+        if (tournament.IsDemo && configuration.GetValue<bool>("Demo:Enabled"))
+        {
             Enqueue("simulator", TournamentStartedForSimulator.MessageType,
                 new TournamentStartedForSimulator(teams.Select(team => team.Id).ToArray(), gameIds));
+            Enqueue("simulator", DemoTournamentOwnership.MessageType, new DemoTournamentOwnership(tournament.Organizer));
+        }
 
         void Enqueue<T>(string destination, string type, T data)
             => outbox.Enqueue(destination, type, tournament.Id, null, data, cause);
@@ -143,7 +147,7 @@ internal sealed record CommandContext(string Actor, string Key, long? Revision);
 internal sealed record CommandResult(int Status, string Json);
 
 public sealed record CreateTournament(string? Id, string? Name, DateTimeOffset Starts,
-    DateTimeOffset Ends, string? Regulation, string[]? Jury, string? Senior, int? TeamSize, string? TiePolicy);
+    DateTimeOffset Ends, string? Regulation, string[]? Jury, string? Senior, int? TeamSize, string? TiePolicy, bool IsDemo = false);
 public sealed record UpdateTournament(string? Name, DateTimeOffset? Starts, DateTimeOffset? Ends,
     string? Regulation, string[]? Jury, string? Senior);
 public sealed record TournamentCommandResponse(string Id, string Status, long Revision);

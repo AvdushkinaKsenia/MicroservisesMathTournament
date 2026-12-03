@@ -101,7 +101,7 @@ internal sealed class TournamentProgress(
         tournament.Revision++;
         outbox.Enqueue(IntegrationPeers.Scores, type, tournament.Id, game.Id, deadline, cause);
         outbox.Enqueue(IntegrationPeers.Results, type, tournament.Id, game.Id, deadline, cause);
-        if (configuration.GetValue<bool>("Demo:Enabled"))
+        if (tournament.IsDemo && configuration.GetValue<bool>("Demo:Enabled"))
             outbox.Enqueue(IntegrationPeers.Simulator, type, tournament.Id, game.Id, deadline, cause);
     }
 
@@ -124,7 +124,7 @@ internal sealed class TournamentProgress(
 
         outcome.Applied = true;
         tournament.Revision++;
-        if (configuration.GetValue<bool>("Demo:Enabled"))
+        if (tournament.IsDemo && configuration.GetValue<bool>("Demo:Enabled"))
             outbox.Enqueue(IntegrationPeers.Simulator, TournamentResultMessage.TournamentCompleted,
                 tournament.Id, null, ReadStandings(outcome.Payload), outcome.EventId);
     }
