@@ -3,6 +3,8 @@ using MathTournament.ResultsService.Application.Events;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using MathTournament.ResultsService.Infrastructure.Persistence;
+using MathTournament.ResultsService.Application.Processing;
+using MathTournament.ResultsService.Infrastructure.Processing;
 
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
@@ -23,6 +25,13 @@ builder.Services.AddSingleton(TimeProvider.System);
 
 // Сервис приёма входящих событий.
 builder.Services.AddScoped<EventIngestionService>();
+
+// Обработка входящих событий.
+builder.Services.AddScoped<EventProcessor>();
+builder.Services.AddScoped<InboxProcessor>();
+
+// Фоновый обработчик Inbox.
+builder.Services.AddHostedService<InboxBackgroundService>();
 
 // Определяем путь к SQLite.
 var databasePath =
