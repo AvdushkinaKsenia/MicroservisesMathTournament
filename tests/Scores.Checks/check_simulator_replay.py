@@ -5,6 +5,7 @@ import tempfile
 import threading
 import urllib.error
 import urllib.request
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from check_simulator import Simulator, close_game, forms_reservation, roster, simulator_start
@@ -83,7 +84,7 @@ def wait_batch(sim, route, command):
 def legacy_database(sim):
     # A v1 database already contains sent envelopes; the upgrade must keep them available for replay.
     data = event("TeamSealed", dict(anonymousIds=[]), "old-game", "old-tournament", "team")
-    with sqlite3.connect(sim.db) as database:
+    with closing(sqlite3.connect(sim.db)) as database, database:
         database.executescript((ROOT / "src/Simulator/Infrastructure/001_initial.sql").read_text(encoding="utf-8"))
         database.execute("INSERT INTO games(tournament,game,attempt,demo_started) VALUES ('old-tournament','old-game','old-attempt',1)")
         database.execute("INSERT INTO outbox(id,destination,producer,envelope,status) VALUES (?, 'scores','team',?, 'sent')",
