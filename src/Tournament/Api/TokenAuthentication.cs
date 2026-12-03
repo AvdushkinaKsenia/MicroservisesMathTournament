@@ -11,6 +11,7 @@ internal sealed class TournamentIdentity
 {
     internal const string Organizer = "Organizer";
     internal const string Captain = "Captain";
+    internal const string Operator = "Operator";
     internal string Id { get; }
     internal string Role { get; }
     internal byte[] TokenHash { get; }
@@ -33,7 +34,7 @@ internal sealed class TournamentIdentity
 
     private static TournamentIdentity Create(string id, string? role, string? token)
     {
-        if (!Domain.Rules.Id(id) || role is not (Organizer or Captain) ||
+        if (!Domain.Rules.Id(id) || role is not (Organizer or Captain or Operator) ||
             token is not { Length: >= 32 and <= 256 } || token.Any(char.IsWhiteSpace))
             throw new InvalidOperationException("TournamentAuth actors need an ID, a supported role and a token of 32–256 characters.");
         return new TournamentIdentity(id, role, token);

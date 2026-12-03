@@ -20,9 +20,7 @@ internal static class TournamentEndpoints
             return new
             {
                 Id = Actor(http),
-                Role = http.User.IsInRole(TournamentIdentity.Organizer)
-                    ? TournamentIdentity.Organizer
-                    : TournamentIdentity.Captain
+                Role = http.User.FindFirstValue(ClaimTypes.Role)
             };
         }).RequireAuthorization().RequireRateLimiting("tournament");
 
@@ -110,7 +108,7 @@ internal static class TournamentEndpoints
 
         return Results.Ok(new
         {
-            item.Id, item.Name, item.Organizer, item.Starts, item.Ends, item.Regulation, item.Revision,
+            item.Id, item.Name, item.Organizer, item.IsDemo, item.Starts, item.Ends, item.Regulation, item.Revision,
             Status = item.Status.ToString(), TeamSize = 4, TiePolicy = "SharedCompetition", item.Senior,
             Jury = item.Jury.Select(member => member.Id),
             Games = item.Games.OrderBy(game => game.Position).Select(game => new

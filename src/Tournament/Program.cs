@@ -23,6 +23,7 @@ builder.Services.AddScoped<TournamentProgress>();
 builder.Services.AddScoped<TournamentInbox>();
 builder.Services.AddHostedService<GameWindowWorker>();
 builder.Services.AddScoped<TournamentOutbox>();
+builder.Services.AddScoped<OutboxOperations>();
 builder.Services.AddSingleton<IntegrationPeers>();
 builder.Services.AddHostedService<PreparationTimeoutWorker>();
 builder.Services.AddHostedService<TournamentDeliveryWorker>();
@@ -34,7 +35,8 @@ builder.Services.AddAuthentication(TokenAuthentication.Name)
     .AddScheme<AuthenticationSchemeOptions, TokenAuthentication>(TokenAuthentication.Name, _ => { });
 builder.Services.AddAuthorizationBuilder()
     .AddPolicy(TournamentIdentity.Organizer, policy => policy.RequireRole(TournamentIdentity.Organizer))
-    .AddPolicy(TournamentIdentity.Captain, policy => policy.RequireRole(TournamentIdentity.Captain));
+    .AddPolicy(TournamentIdentity.Captain, policy => policy.RequireRole(TournamentIdentity.Captain))
+    .AddPolicy(TournamentIdentity.Operator, policy => policy.RequireRole(TournamentIdentity.Operator));
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -73,4 +75,6 @@ app.UseRateLimiter();
 app.MapGet("/health", () => Results.Ok(new { service = "tournament", status = "ok" }));
 app.MapOpenApi().RequireRateLimiting("tournament");
 app.MapTournamentEndpoints();
+app.MapOperationsEndpoints();
+app.MapDemoFixtureEndpoint();
 await app.RunAsync();

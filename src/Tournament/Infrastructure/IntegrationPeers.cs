@@ -4,7 +4,7 @@ using MathTournament.TournamentService.Api;
 namespace MathTournament.TournamentService.Infrastructure;
 
 internal sealed record IntegrationPeer(string Destination, string Producer, Uri Endpoint,
-    string OutgoingToken, byte[]? ReplyTokenHash)
+    string OutgoingToken, byte[]? ReplyTokenHash, Uri? FixtureEndpoint)
 {
     internal bool Accepts(string producer, string authorization)
     {
@@ -53,19 +53,26 @@ internal sealed class IntegrationPeers
             var reply = peer["ReplyToken"];
             var producer = peer["Producer"] ?? destination;
             var acceptsReplies = requiresReply || reply is not null;
-            if (!Uri.TryCreate(peer["Endpoint"], UriKind.Absolute, out var endpoint) ||
-                !(endpoint.Scheme == "https" || endpoint.Scheme == "http" && endpoint.IsLoopback) ||
-                endpoint.UserInfo.Length != 0 || !Domain.Rules.Id(producer) ||
-                !ValidToken(outgoing) || acceptsReplies && !ValidToken(reply))
+            var endpoint = ReadEndpoint(peer["Endpoint"]);
+            var fixtureAddress = peer["FixtureEndpoint"];
+            var fixtureEndpoint = ReadEndpoint(fixtureAddress);
+            if (endpoint is null || !Domain.Rules.Id(producer) ||
+                !ValidToken(outgoing) || acceptsReplies && !ValidToken(reply) ||
+                fixtureAddress is not null && (fixtureEndpoint is null || destination != Forms || producer != Simulator))
                 throw new InvalidOperationException($"Invalid Tournament integration configuration for {destination}.");
 
             peers.Add(destination, new IntegrationPeer(destination, producer, endpoint,
-                outgoing!, acceptsReplies ? TournamentIdentity.Hash(reply!) : null));
+                outgoing!, acceptsReplies ? TournamentIdentity.Hash(reply!) : null, fixtureEndpoint));
         }
     }
 
     internal IntegrationPeer? Find(string destination) => peers.GetValueOrDefault(destination);
     internal IEnumerable<string> Destinations => peers.Keys;
+
+    private static Uri? ReadEndpoint(string? address) =>
+        Uri.TryCreate(address, UriKind.Absolute, out var endpoint) &&
+        (endpoint.Scheme == "https" || endpoint.Scheme == "http" && endpoint.IsLoopback) &&
+        endpoint.UserInfo.Length == 0 ? endpoint : null;
 
     private static bool ValidToken(string? token) =>
         token is { Length: >= 32 and <= 256 } && !token.Any(char.IsWhiteSpace);
