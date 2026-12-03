@@ -33,11 +33,7 @@ internal sealed class SimulatorDelivery(SimulatorDb db, SimulatorSettings settin
         Pending? row;
         using (var read = db.Open())
         {
-            row = read.One("""
-                SELECT id,producer,envelope,attempts FROM outbox
-                WHERE destination=$dest AND status='pending' AND due<=$now ORDER BY due,rowid LIMIT 1
-                """, r => new Pending(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt32(3)),
-                ("dest", destination), ("now", time.GetUtcNow().ToUnixTimeMilliseconds()));
+            row = Next(read, destination, time.GetUtcNow().ToUnixTimeMilliseconds());
         }
         if (row is null)
             return false;
@@ -67,11 +63,48 @@ internal sealed class SimulatorDelivery(SimulatorDb db, SimulatorSettings settin
 
         var due = time.GetUtcNow().AddSeconds(Math.Min(60, Math.Pow(2, Math.Min(row.Attempts, 6)))).ToUnixTimeMilliseconds();
         using var save = db.Open(write: true);
-        save.Exec("UPDATE outbox SET status=$status, attempts=attempts+1, due=$due WHERE id=$id AND status='pending'",
-            ("id", row.Id), ("status", status), ("due", due));
+        if (row.Batch is not null)
+        {
+            save.Exec("""
+                UPDATE demo_delivery_items SET status=$status, attempts=attempts+1, due=$due
+                WHERE batch=$batch AND position=$position AND status='pending'
+                """, ("batch", row.Batch), ("position", row.Position), ("status", status), ("due", due));
+        }
+        if (row.Batch is null || status == "sent")
+            save.Exec("UPDATE outbox SET status=$status, attempts=attempts+1, due=$due WHERE id=$id AND status='pending'",
+                ("id", row.Id), ("status", status), ("due", due));
         save.Commit();
         return true;
     }
 
-    private sealed record Pending(string Id, string Producer, string Envelope, int Attempts);
+    private Pending? Next(SimSession session, string destination, long now)
+    {
+        if (destination == "scores")
+        {
+            if (settings.DeliveryToken is not null)
+            {
+                var scheduled = session.One("""
+                    SELECT o.id,o.producer,o.envelope,i.attempts,i.batch,i.position,i.due
+                    FROM demo_delivery_items i JOIN demo_delivery_batches b ON i.batch=b.id
+                    JOIN outbox o ON i.event_id=o.id
+                    WHERE i.status='pending' AND o.destination='scores'
+                    ORDER BY b.rowid,i.position LIMIT 1
+                    """, r => new Pending(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt32(3),
+                        r.GetString(4), r.GetInt32(5), r.GetInt64(6)));
+                if (scheduled is not null && scheduled.Due <= now)
+                    return scheduled;
+            }
+            if (settings.ManualScoresDelivery)
+                return null;
+        }
+
+        return session.One("""
+            SELECT id,producer,envelope,attempts FROM outbox
+            WHERE destination=$dest AND status='pending' AND due<=$now ORDER BY due,rowid LIMIT 1
+            """, r => new Pending(r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt32(3)),
+            ("dest", destination), ("now", now));
+    }
+
+    private sealed record Pending(string Id, string Producer, string Envelope, int Attempts,
+        string? Batch = null, int Position = 0, long Due = 0);
 }

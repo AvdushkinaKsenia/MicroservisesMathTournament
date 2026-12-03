@@ -12,11 +12,12 @@
 | `Scores__ProducerTokens__tournament`, `Scores__ProducerTokens__team`, `Scores__ProducerTokens__checking`, `Scores__ProducerTokens__results` | Отдельный Bearer-токен каждого производителя, согласованный с отправителем |
 | `Scores__ServiceToken` | Bearer-токен Scores, согласованный с Tournament и Results |
 | `Scores__OperatorToken` | Отдельный токен операций восстановления и диагностики |
+| `Scores__SimulatorContextToken` | Необязательный отдельный токен, включает чтение ID жюри для тестовой попытки Simulator |
 | `Scores__TournamentEvents`, `Scores__ResultsEvents` | Полные URL HTTP-входов соседних ролей |
 | `Scores__CacheSeconds` | Время жизни кеша снимка, по умолчанию 10 секунд |
 | `Scores__MaxSseConnections`, `Scores__MaxSsePerTournament` | Лимиты активных SSE-подписок, по умолчанию 64 на сервис и 16 на турнир |
 
-Все шесть токенов обязательны, уникальны и задаются вне репозитория. Организатор использует свой интерфейс в Tournament. Scores принимает события через `POST /internal/events`. `GET /health` показывает готовность, а `GET /openapi/v1.json` описывает доступные HTTP-маршруты.
+Шесть основных токенов обязательны. Все настроенные токены уникальны и задаются вне репозитория. Организатор использует свой интерфейс в Tournament. Scores принимает события через `POST /internal/events`. `GET /health` показывает готовность, а `GET /openapi/v1.json` описывает доступные HTTP-маршруты.
 
 Для интеграции с веткой Tournament сопоставьте `TournamentIntegration__Peers__scores__OutgoingToken` с `Scores__ProducerTokens__tournament`, а `TournamentIntegration__Peers__scores__ReplyToken` с `Scores__ServiceToken`. Настройте `TournamentIntegration__Peers__scores__Endpoint` на `POST /internal/events` сервиса Scores и `Scores__TournamentEvents` на одноимённый маршрут Tournament. Для настоящего межхостового запуска потребуются HTTPS-адреса и сертификаты. Процессные проверки используют локальные HTTP-адреса.
 

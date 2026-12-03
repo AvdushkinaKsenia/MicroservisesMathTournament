@@ -3,12 +3,14 @@ using Microsoft.Data.Sqlite;
 namespace MathTournament.Simulation;
 
 internal sealed record SimulatorSettings(bool Enabled, string ConnectionString, Uri TournamentEvents, Uri ScoresEvents,
-    string TournamentToken, string FormsToken, string TeamToken, string CheckingToken, string JuryId)
+    string TournamentToken, string FormsToken, string TeamToken, string CheckingToken, string ScoresContextToken,
+    string? DeliveryToken, bool ManualScoresDelivery)
 {
     internal static SimulatorSettings Load(IConfiguration config)
     {
         var section = config.GetSection("Simulator");
         var enabled = section.GetValue("Enabled", false);
+        var manualDelivery = section.GetValue("ManualScoresDelivery", false);
         string Token(string key)
         {
             var value = section[key] ?? "";
@@ -28,10 +30,12 @@ internal sealed record SimulatorSettings(bool Enabled, string ConnectionString, 
         var formsToken = Token("FormsToken");
         var teamToken = Token("TeamToken");
         var checkingToken = Token("CheckingToken");
-        var jury = section["JuryId"] ?? "";
-        if (enabled && (new[] { tournamentToken, formsToken, teamToken, checkingToken }.Distinct(StringComparer.Ordinal).Count() != 4 ||
-            !SimWire.Key(jury)))
-            throw new InvalidOperationException("Simulator requires distinct credentials and a configured JuryId.");
+        var contextToken = Token("ScoresContextToken");
+        var deliveryToken = section["DeliveryToken"] is not null || manualDelivery ? Token("DeliveryToken") : null;
+        var credentials = new[] { tournamentToken, formsToken, teamToken, checkingToken, contextToken, deliveryToken }
+            .OfType<string>().ToArray();
+        if (enabled && credentials.Distinct(StringComparer.Ordinal).Count() != credentials.Length)
+            throw new InvalidOperationException("Simulator requires distinct credentials for each role.");
         foreach (var endpoint in (config["Urls"] ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             if (endpoint.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
@@ -40,6 +44,7 @@ internal sealed record SimulatorSettings(bool Enabled, string ConnectionString, 
         }
         return new(enabled, new SqliteConnectionStringBuilder
             { DataSource = section["Database"] ?? "simulator.db", DefaultTimeout = 5 }.ToString(),
-            Destination("TournamentEvents"), Destination("ScoresEvents"), tournamentToken, formsToken, teamToken, checkingToken, jury);
+            Destination("TournamentEvents"), Destination("ScoresEvents"), tournamentToken, formsToken, teamToken, checkingToken,
+            contextToken, deliveryToken, manualDelivery);
     }
 }

@@ -8,7 +8,9 @@ builder.WebHost.ConfigureKestrel(server => server.Limits.MaxRequestBodySize = 2 
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<SimulatorDb>();
+builder.Services.AddSingleton<SimulatorJuryClient>();
 builder.Services.AddSingleton<SimulatorHandler>();
+builder.Services.AddSingleton<DemoDeliveryQueue>();
 builder.Services.AddOpenApi();
 builder.Services.AddHttpClient("delivery", client => client.Timeout = TimeSpan.FromSeconds(4))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
@@ -47,8 +49,9 @@ if (options.Enabled)
     {
         SimWire.Authorize(request, options.TournamentToken);
         var command = await SimWire.ReadAsync<DemoFixtureRequest>(request, ct);
-        handler.CreateFixture(command);
+        await handler.CreateFixtureAsync(command, ct);
         return Results.Accepted();
     }).Accepts<DemoFixtureRequest>("application/json").Produces(202).Produces(400).Produces(401).Produces(403).Produces(409);
 }
+DemoDeliveryEndpoints.Map(app, options);
 await app.RunAsync();

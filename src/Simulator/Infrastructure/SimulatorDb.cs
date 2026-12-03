@@ -10,7 +10,9 @@ internal sealed class SimulatorDb(SimulatorSettings settings)
         var version = session.One("PRAGMA user_version", row => row.GetInt32(0));
         if (version == 0)
             session.Exec(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Infrastructure", "001_initial.sql")));
-        else if (version != 1)
+        if (version is 0 or 1)
+            session.Exec(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Infrastructure", "002_demo_delivery.sql")));
+        else if (version != 2)
             throw new InvalidOperationException("Unsupported Simulator database schema.");
         session.Commit();
     }

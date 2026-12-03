@@ -65,7 +65,7 @@ def main():
         log_path = root / "tournament.log"
         process = None
         try:
-            scores.start(tour + "/internal/events", results_url)
+            scores.start(tour + "/internal/events", results_url, simulator_context=True)
             sim.start(tournament_url=tour + "/internal/events")
             with log_path.open("wb") as log:
                 process = subprocess.Popen([os.environ.get("SCORES_DOTNET", "dotnet"), str(dll), "--urls", tour],
@@ -97,7 +97,7 @@ def main():
 
                 revision = cmd("POST", "/tournaments", "create", body=dict(
                     id="cup", name="Compatibility Cup", starts="2032-05-01T10:00:00Z", ends="2032-05-01T18:00:00Z",
-                    regulation="SharedCompetition", jury=["judge", "senior"], senior="senior", isDemo=True))
+                    regulation="SharedCompetition", jury=["east_02", "chair-17", "west_41"], senior="chair-17", isDemo=True))
                 for number in (1, 2):
                     game_id = f"g{number}"
                     revision = cmd("PUT", f"{cup}/games/{game_id}", "configure-" + game_id, revision, dict(
@@ -144,7 +144,7 @@ def main():
                     if number == 1:
                         assert received[0][0] == delayed[0][0]
                     assert received[0][0]["data"]["rows"] == [dict(teamId="a", score=7), dict(teamId="b", score=2)]
-                    assert len(received[0][0]["data"]["appliedVerdicts"]) == 2
+                    assert len(received[0][0]["data"]["appliedVerdicts"]) == (4 if number == 1 else 2)
                     result = event("GameFinalized",
                                    [dict(teamId="a", score=7, place=1, points=100),
                                     dict(teamId="b", score=2, place=2, points=98)],

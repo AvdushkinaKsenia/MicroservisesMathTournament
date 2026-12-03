@@ -12,6 +12,7 @@ builder.Services.AddSingleton<ScoreWrites>();
 builder.Services.AddSingleton<ScoreboardFeed>();
 builder.Services.AddSingleton<ScoreInbox>();
 builder.Services.AddSingleton<IScoreOperations, SqliteScoreOperations>();
+builder.Services.AddSingleton<SimulatorJuryReader>();
 builder.Services.AddHttpClient("outbox", client => client.Timeout = TimeSpan.FromSeconds(3))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHostedService<ScoreOutbox>();
@@ -34,5 +35,6 @@ app.Use(async (context, next) =>
 app.MapGet("/health", () => TypedResults.Ok(new { service = "scores", status = "ok" }));
 IntegrationEndpoints.Map(app);
 PublicEndpoints.Map(app);
+SimulatorContextEndpoints.Map(app, options);
 app.MapOpenApi();
 await app.RunAsync();

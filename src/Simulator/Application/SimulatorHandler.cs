@@ -4,7 +4,7 @@ using MathTournament.Contracts;
 
 namespace MathTournament.Simulation;
 
-internal sealed class SimulatorHandler(SimulatorDb db, SimulatorSettings settings, TimeProvider time)
+internal sealed class SimulatorHandler(SimulatorDb db, SimulatorJuryClient juryClient, TimeProvider time)
 {
     internal void Recover()
     {
@@ -249,9 +249,10 @@ internal sealed class SimulatorHandler(SimulatorDb db, SimulatorSettings setting
             session.Exec("UPDATE games SET appeals_closed=1 WHERE tournament=$t AND game=$g", scope.Parameters);
 
         var facts = session.List("""
-            SELECT anonymous,verdict FROM fixture_facts
+            SELECT anonymous,verdict,appeal_verdict FROM fixture_facts
             WHERE tournament=$t AND game=$g AND attempt=$a ORDER BY anonymous
-            """, r => (Anonymous: r.GetString(0), Verdict: r.GetString(1)), scope.Attempt(game.Attempt!));
+            """, r => (Anonymous: r.GetString(0), Verdict: r.GetString(1),
+                Appeal: r.IsDBNull(2) ? null : r.GetString(2)), scope.Attempt(game.Attempt!));
         if ((solutions || game.SolutionsClosed) && !game.TeamSealed)
         {
             Send(session, scope, "scores", "team", ScoresMessage.TeamSealed,
@@ -261,46 +262,88 @@ internal sealed class SimulatorHandler(SimulatorDb db, SimulatorSettings setting
 
         if ((solutions || game.SolutionsClosed) && (!solutions || game.AppealsClosed) && !game.ChecksSealed)
         {
-            Send(session, scope, "scores", "checking", ScoresMessage.ChecksSealed,
-                new ChecksManifest(facts.Select(x => x.Verdict).Order(StringComparer.Ordinal).ToArray()), item.Id);
+            var verdicts = facts.SelectMany(x => x.Appeal is null ? [x.Verdict] : new[] { x.Verdict, x.Appeal })
+                .Order(StringComparer.Ordinal).ToArray();
+            Send(session, scope, "scores", "checking", ScoresMessage.ChecksSealed, new ChecksManifest(verdicts), item.Id);
             session.Exec("UPDATE games SET checks_sealed=1 WHERE tournament=$t AND game=$g", scope.Parameters);
         }
         return true;
     }
 
-    internal void CreateFixture(DemoFixtureRequest command)
+    internal async Task CreateFixtureAsync(DemoFixtureRequest command, CancellationToken ct)
     {
         SimWire.Require(SimWire.Key(command.TournamentId) && SimWire.Key(command.GameId) &&
             SimWire.Key(command.AttemptId) && SimWire.Key(command.OrganizerId), "invalid_fixture");
         var scope = new Scope(command.TournamentId, command.GameId);
-        using var session = db.Open(write: true);
-        SimWire.Require(Owner(session, scope.Tournament) == command.OrganizerId, "demo_tournament_owner_required", 403);
-        var game = Game(session, scope);
-        SimWire.Require(game?.DemoStarted == true && game.Attempt == command.AttemptId, "fixture_attempt_not_active", 409);
-        SimWire.Require(!game!.SolutionsClosed && game.SolutionsDue > time.GetUtcNow(), "solutions_closed", 409);
         var args = scope.Attempt(command.AttemptId);
-        var existing = session.One("SELECT COUNT(*) FROM fixtures WHERE tournament=$t AND game=$g AND attempt=$a",
-            r => r.GetInt64(0), args);
-        if (existing == 0)
+        // Check ownership before reaching Scores and never hold a SQLite write transaction over HTTP.
+        using (var read = db.Open())
         {
-            var teams = TeamIds(session, scope.Tournament);
-            var task = Items(session, scope, command.AttemptId, "task").First();
-            var forms = Items(session, scope, command.AttemptId, "form");
-            var form = forms.Contains("normal", StringComparer.Ordinal) ? "normal" : forms.First();
-            session.Exec("INSERT INTO fixtures(tournament,game,attempt) VALUES($t,$g,$a)", args);
-            foreach (var (team, position) in teams.Select((team, position) => (team, position)))
+            RequireFixtureOpen(read, scope, command, time.GetUtcNow());
+            if (FixtureExists(read, args))
+                return;
+        }
+        var jury = await juryClient.ReadAsync(command, ct);
+        var ordinary = jury.JuryIds.Where(id => id != jury.SeniorJuryId).Order(StringComparer.Ordinal).ToArray();
+        var primaryJury = ordinary.FirstOrDefault() ?? jury.SeniorJuryId;
+
+        using var session = db.Open(write: true);
+        var now = time.GetUtcNow();
+        var game = RequireFixtureOpen(session, scope, command, now);
+        if (FixtureExists(session, args))
+            return;
+
+        var teams = TeamIds(session, scope.Tournament);
+        var task = Items(session, scope, command.AttemptId, "task").First();
+        var forms = Items(session, scope, command.AttemptId, "form");
+        var form = forms.Contains("normal", StringComparer.Ordinal) ? "normal" : forms.First();
+        session.Exec("INSERT INTO fixtures(tournament,game,attempt) VALUES($t,$g,$a)", args);
+        foreach (var (team, position) in teams.Select((team, position) => (team, position)))
+        {
+            var alternate = ordinary.FirstOrDefault(id => id != primaryJury);
+            // In the rejection example the alternative reviewer declines and the senior resolves it.
+            var reviewer = position == 0 ? alternate ?? jury.SeniorJuryId : jury.SeniorJuryId;
+            var appeal = position < 2 && reviewer != primaryJury && !game.AppealsClosed && game.AppealsDue > now &&
+                session.One("SELECT COUNT(*) FROM fixture_appeals WHERE tournament=$t AND team=$team AND task=$task",
+                    r => r.GetInt64(0), ("t", scope.Tournament), ("team", team), ("task", task)) == 0;
+            var anonymous = Guid.NewGuid().ToString("N");
+            var bound = Send(session, scope, "scores", "team", ScoresMessage.SolutionBound,
+                new SolutionBinding(anonymous, team, task, form), command.AttemptId);
+            var verdict = Send(session, scope, "scores", "checking", ScoresMessage.VerdictRecorded,
+                new CheckingVerdict(anonymous, 1, position == 0 && !appeal ? "Correct" : "Incorrect",
+                    primaryJury, Authority(primaryJury, jury)), bound);
+            string? appealVerdict = null;
+            if (appeal)
             {
-                var anonymous = Guid.NewGuid().ToString("N");
-                var bound = Send(session, scope, "scores", "team", ScoresMessage.SolutionBound,
-                    new SolutionBinding(anonymous, team, task, form), command.AttemptId);
-                var verdict = Send(session, scope, "scores", "checking", ScoresMessage.VerdictRecorded,
-                    new CheckingVerdict(anonymous, 1, position == 0 ? "Correct" : "Incorrect", settings.JuryId, "Jury"), bound);
-                session.Exec("INSERT INTO fixture_facts(tournament,game,attempt,anonymous,verdict) VALUES($t,$g,$a,$anonymous,$verdict)",
-                    [..args, ("anonymous", anonymous), ("verdict", verdict)]);
+                session.Exec("INSERT INTO fixture_appeals(tournament,team,task) VALUES($t,$team,$task)",
+                    ("t", scope.Tournament), ("team", team), ("task", task));
+                appealVerdict = Send(session, scope, "scores", "checking", ScoresMessage.VerdictRecorded,
+                    new CheckingVerdict(anonymous, 2, position == 0 ? "AppealUpheld" : "AppealRejected",
+                        reviewer, Authority(reviewer, jury)), verdict);
             }
+            session.Exec("""
+                INSERT INTO fixture_facts(tournament,game,attempt,anonymous,verdict,appeal_verdict)
+                VALUES($t,$g,$a,$anonymous,$verdict,$appealVerdict)
+                """, [..args, ("anonymous", anonymous), ("verdict", verdict), ("appealVerdict", appealVerdict)]);
         }
         session.Commit();
     }
+
+    private static GameState RequireFixtureOpen(SimSession session, Scope scope, DemoFixtureRequest command, DateTimeOffset now)
+    {
+        SimWire.Require(Owner(session, scope.Tournament) == command.OrganizerId, "demo_tournament_owner_required", 403);
+        var game = Game(session, scope);
+        SimWire.Require(game?.DemoStarted == true && game.Attempt == command.AttemptId, "fixture_attempt_not_active", 409);
+        SimWire.Require(!game!.SolutionsClosed && game.SolutionsDue > now, "solutions_closed", 409);
+        return game;
+    }
+
+    private static bool FixtureExists(SimSession session, (string Key, object? Value)[] scope) =>
+        session.One("SELECT COUNT(*) FROM fixtures WHERE tournament=$t AND game=$g AND attempt=$a",
+            r => r.GetInt64(0), scope) != 0;
+
+    private static string Authority(string juryId, SimulatorJuryContext jury) =>
+        juryId == jury.SeniorJuryId ? "Senior" : "Jury";
 
     private string Send<T>(SimSession session, Scope scope, string destination, string producer, string type, T body, string cause)
     {

@@ -19,7 +19,7 @@ internal static class ScoreCredentials
             throw new ScoreRequestException(403, "operator_required");
     }
 
-    private static bool Matches(HttpRequest request, string token) =>
+    internal static bool Matches(HttpRequest request, string token) =>
         request.Headers.Authorization.Count == 1 &&
         CryptographicOperations.FixedTimeEquals(
             Encoding.UTF8.GetBytes(request.Headers.Authorization.ToString()),

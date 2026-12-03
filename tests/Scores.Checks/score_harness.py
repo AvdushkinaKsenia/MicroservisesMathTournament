@@ -90,7 +90,7 @@ class Host:
         self.file = None
         self.peer = peer
         self.tokens = {role: secrets.token_urlsafe(32)
-                       for role in ("tournament", "team", "checking", "results", "operator", "scores")}
+                       for role in ("tournament", "team", "checking", "results", "operator", "scores", "simulator-context")}
         self.peer.token = self.tokens["scores"]
         self.process = None
         with socket.socket() as test_socket:
@@ -98,7 +98,7 @@ class Host:
             self.port = test_socket.getsockname()[1]
         self.url = f"http://127.0.0.1:{self.port}"
 
-    def start(self, tournament_url=None, results_url=None):
+    def start(self, tournament_url=None, results_url=None, simulator_context=False):
         env = os.environ.copy()
         env.update({
             "Urls": self.url,
@@ -112,6 +112,8 @@ class Host:
         })
         for role in ("tournament", "team", "checking", "results"):
             env["Scores__ProducerTokens__" + role] = self.tokens[role]
+        if simulator_context:
+            env["Scores__SimulatorContextToken"] = self.tokens["simulator-context"]
         self.file = self.log.open("ab")
         dll = ROOT / "src/Scores.Host/bin/Debug/net10.0/Scores.Host.dll"
         self.process = subprocess.Popen(
@@ -184,12 +186,12 @@ class Host:
 
 
 @contextlib.contextmanager
-def running():
+def running(simulator_context=False):
     with tempfile.TemporaryDirectory(prefix="scores-check-") as directory:
         peer = Peer()
         host = Host(directory, peer)
         try:
-            host.start()
+            host.start(simulator_context=simulator_context)
             yield host, peer
         finally:
             host.stop()

@@ -9,6 +9,7 @@ internal sealed record ScoresOptions(
     IReadOnlyDictionary<string, string> ProducerTokens,
     string ServiceToken,
     string OperatorToken,
+    string? SimulatorContextToken,
     int MaxSseConnections,
     int MaxSsePerTournament,
     int CacheSeconds)
@@ -16,12 +17,12 @@ internal sealed record ScoresOptions(
     internal static ScoresOptions Load(IConfiguration config)
     {
         var section = config.GetSection("Scores");
-        string Token(string key)
+        string Token(string key, int minimum = 24)
         {
             var token = section[key];
-            if (token is null || token.Length is < 24 or > 256 ||
+            if (token is null || token.Length < minimum || token.Length > 256 ||
                 token.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_' and not '.' and not '~'))
-                throw new InvalidOperationException($"Configure Scores:{key} with a separate token of 24–256 URL-safe characters.");
+                throw new InvalidOperationException($"Configure Scores:{key} with a separate token of {minimum}–256 URL-safe characters.");
             return token;
         }
 
@@ -46,8 +47,12 @@ internal sealed record ScoresOptions(
             .ToDictionary(name => name, name => Token("ProducerTokens:" + name), StringComparer.Ordinal);
         var service = Token("ServiceToken");
         var operatorToken = Token("OperatorToken");
-        if (incoming.Values.Append(service).Append(operatorToken).Distinct(StringComparer.Ordinal).Count() != 6)
-            throw new InvalidOperationException("Scores producer, service and operator tokens must be distinct.");
+        var simulatorToken = section["SimulatorContextToken"] is null ? null : Token("SimulatorContextToken", 32);
+        var credentials = incoming.Values.Append(service).Append(operatorToken);
+        if (simulatorToken is not null)
+            credentials = credentials.Append(simulatorToken);
+        if (credentials.Distinct(StringComparer.Ordinal).Count() != credentials.Count())
+            throw new InvalidOperationException("Scores integration and operator tokens must be distinct.");
 
         foreach (var endpoint in (config["Urls"] ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
@@ -59,7 +64,7 @@ internal sealed record ScoresOptions(
         var path = section["Database"] ?? "scores.db";
         return new(
             new SqliteConnectionStringBuilder { DataSource = path, DefaultTimeout = 5 }.ToString(),
-            Destination("TournamentEvents"), Destination("ResultsEvents"), incoming, service, operatorToken,
+            Destination("TournamentEvents"), Destination("ResultsEvents"), incoming, service, operatorToken, simulatorToken,
             Limit("MaxSseConnections", 64, 1024), Limit("MaxSsePerTournament", 16, 1024),
             Limit("CacheSeconds", 10, 300));
     }
