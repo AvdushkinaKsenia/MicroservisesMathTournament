@@ -39,18 +39,17 @@ jobs:
           git switch -c local/integration-ci
           python3 integration/assemble.py
       - name: Build assembled solution
-        run: dotnet build MathTournament.sln -c Release
+        run: dotnet build MathTournament.sln
       - name: Contracts and participant checks
         env:
-          SCORES_CONFIGURATION: Release
-          SCORES_TOURNAMENT_DLL: src/Tournament/bin/Release/net10.0/Tournament.dll
+          SCORES_TOURNAMENT_DLL: src/Tournament/bin/Debug/net10.0/Tournament.dll
         run: |
-          dotnet run --project tests/Contracts.Checks -c Release --no-build
-          dotnet test tests/Tournament.UnitTests -c Release --no-build
-          dotnet test tests/Scores.UnitTests -c Release --no-build
+          dotnet run --project tests/Contracts.Checks --no-build
+          dotnet test tests/Tournament.UnitTests --no-build
+          dotnet test tests/Scores.UnitTests --no-build
           python3 -B tests/Scores.Checks/check_tournament_peer.py
           python3 -B tests/Scores.Checks/check_simulator_replay.py
-          dotnet run --project tests/Results.Checks -c Release --no-build
+          dotnet run --project tests/Results.Checks --no-build
       - name: Validate Compose and build images
         run: |
           python3 integration/init.py

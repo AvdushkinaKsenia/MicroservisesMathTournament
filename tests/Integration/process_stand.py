@@ -34,6 +34,7 @@ def environment(name, directory, settings, base, demo):
         for service, port in URLS.items():
             value = value.replace(f"https://{service}:8443", f"http://127.0.0.1:{port}")
         projected[key] = value.replace("/data/", directory.as_posix() + "/")
+    projected["Logging__LogLevel__Microsoft"] = "Warning"
     projected["Urls"] = f"http://127.0.0.1:{URLS[name]}"
     return os.environ | projected
 

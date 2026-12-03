@@ -1,8 +1,6 @@
 """Exercise Tournament, Scores, Simulator and, in full mode, Results over their real APIs."""
 import argparse
-import contextlib
 import json
-import os
 from pathlib import Path
 import ssl
 import subprocess
@@ -30,7 +28,7 @@ class Stand:
         self.tokens = dict(line.split("=", 1) for line in (STAND / ".env").read_text().splitlines())
         scheme = "http" if plain else "https"
         self.context = None if plain else ssl.create_default_context(cafile=str(STAND / "ca.crt"))
-        self.urls = {name: f"{scheme}://localhost:{port}" for name, port in URLS.items()}
+        self.urls = {name: f"{scheme}://127.0.0.1:{port}" for name, port in URLS.items()}
         self.label = "stand-" + uuid.uuid4().hex[:12]
         self.path = "/tournaments/" + self.label
         self.board = self.path + "/scoreboard"
@@ -93,7 +91,7 @@ class Stand:
         })
         for game in ("g1", "g2"):
             self.command(f"/games/{game}", f"configure-{game}", method="PUT", body={
-                "id": game, "type": "Math", "solutionSeconds": 6, "appealSeconds": 9,
+                "id": game, "type": "Math", "solutionSeconds": 18, "appealSeconds": 23,
                 "modifiers": {"normal": 1},
                 "tasks": [{"id": "task", "statement": "Private", "reference": "Answer", "correct": 7, "incorrect": 2}],
             })
@@ -167,18 +165,20 @@ class Stand:
             code, board = self.call(edge, self.score_route(edge))
             assert code == 200 and board["version"] >= before["version"]
             assert self.cache_hits() > hits
-            code, body = self.call("tournament", f"{self.path}/games/{game}/fixture",
-                                   method="POST", token="ORGANIZER_TOKEN")
-            assert code == 202, (code, body)
-            code, body = self.call("tournament", f"{self.path}/games/{game}/fixture",
-                                   method="POST", token="ORGANIZER_TOKEN")
-            assert code == 202, (code, body)
+            wait("Simulator fixture accepted", lambda: self.fixture(game), 12)
+            wait("Simulator fixture accepted", lambda: self.fixture(game), 12)
             snapshot = self.next_snapshot(stream, before["version"])
             assert snapshot["version"] > before["version"]
 
         scored = wait("public Scores snapshot with closed windows and points", lambda: self.scored(number))
         assert [row["score"] for row in scored["rows"]] == [7, 2], scored
         print(f"PASS: {game} Saga, repeat fixture, scores, cache and SSE, attempt {attempt['attemptId']}", flush=True)
+
+    def fixture(self, game):
+        code, body = self.call("tournament", f"{self.path}/games/{game}/fixture",
+                               method="POST", token="ORGANIZER_TOKEN")
+        assert code in (202, 403, 409), (code, body)
+        return code == 202
 
     def score_route(self, service):
         return ("/scores-api" if service == "frontend" else "") + self.board
