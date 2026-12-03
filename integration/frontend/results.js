@@ -1,6 +1,7 @@
 const selector = document.querySelector('#tournament-select');
 const footer = document.querySelector('#main .footer');
 const section = document.createElement('section');
+section.className = "scoreboard-results";
 section.hidden = true;
 section.setAttribute('aria-label', 'Баллы и результаты');
 footer.before(section);
@@ -10,6 +11,23 @@ const official = document.createElement('div');
 section.append(live, official);
 let selected = '';
 let cleanup = () => {};
+
+const taskStatuses = {
+    NotSubmitted: 'Не сдано',
+    Correct: 'Верно',
+    Incorrect: 'Неверно',
+    AppealUpheld: 'Апелляция удовлетворена',
+    AppealRejected: 'Апелляция отклонена'
+};
+
+function taskResult(result) {
+    if (!result) return null;
+    const mark = document.createElement('span');
+    mark.className = 'scoreboard-task';
+    mark.dataset.scoreStatus = result.status;
+    mark.textContent = result.points + ' · ' + (taskStatuses[result.status] ?? result.status);
+    return mark;
+}
 
 function heading(parent, label) {
     const node = document.createElement('h2');
@@ -37,9 +55,16 @@ function table(parent, title, labels, rows) {
     const body = node.createTBody();
     for (const values of rows) {
         const tr = body.insertRow();
-        for (const value of values) tr.insertCell().textContent = value ?? '—';
+        for (const value of values) {
+            const cell = tr.insertCell();
+            if (value instanceof HTMLElement) cell.append(value);
+            else cell.textContent = value ?? '—';
+        }
     }
-    parent.append(node);
+    const wrapper = document.createElement('div');
+    wrapper.className = 'scoreboard-table';
+    wrapper.append(node);
+    parent.append(wrapper);
 }
 
 async function json(url, signal) {
@@ -74,9 +99,16 @@ function selectTournament() {
         gameIds = snapshot.games.filter(game => game.status === 'Finalized' || game.status === 'Scored')
             .map(game => game.gameId);
         heading(live, 'Онлайн-таблица');
+        if (snapshot.games.every(game => game.status === 'Configured')) paragraph(live, 'Игры ещё не начались.');
         for (const game of snapshot.games) {
-            table(live, game.gameId, ['Команда', 'Баллы'], game.rows
-                .map(row => [names.get(row.teamId) ?? row.teamId, row.score]));
+            if (game.status === 'Configured') continue;
+            const labels = ['Команда', ...game.taskIds.map(task => 'Задача ' + task), 'Баллы', 'Место', 'Очки'];
+            const rows = game.rows.map(row => {
+                const tasks = new Map(row.tasks.map(task => [task.taskId, task]));
+                return [names.get(row.teamId) ?? row.teamId, ...game.taskIds.map(id => taskResult(tasks.get(id))),
+                    row.score, row.place, row.points];
+            });
+            table(live, game.gameId, labels, rows);
         }
     }
 
@@ -91,7 +123,7 @@ function selectTournament() {
             if (standings?.standings.length) {
                 table(official, 'Турнирный зачёт', ['Место', 'Команда', 'Очки', 'Победитель'],
                     standings.standings.map(row => [row.place, names.get(row.teamId) ?? row.teamId,
-                        row.totalPoints, row.isWinner ? 'Да' : '']));
+                        row.totalPoints, standings.status === 'Completed' && row.isWinner ? 'Да' : '']));
             } else {
                 paragraph(official, 'Официальный зачёт ещё формируется.');
             }

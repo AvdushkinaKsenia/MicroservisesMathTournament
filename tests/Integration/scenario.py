@@ -1,6 +1,7 @@
 """Exercise Tournament, Scores, Simulator and, in full mode, Results over their real APIs."""
 import argparse
 import json
+import os
 from pathlib import Path
 import ssl
 import subprocess
@@ -93,7 +94,10 @@ class Stand:
             self.command(f"/games/{game}", f"configure-{game}", method="PUT", body={
                 "id": game, "type": "Math", "solutionSeconds": 18, "appealSeconds": 23,
                 "modifiers": {"normal": 1},
-                "tasks": [{"id": "task", "statement": "Private", "reference": "Answer", "correct": 7, "incorrect": 2}],
+                "tasks": [
+                    {"id": "task", "statement": "Private", "reference": "Answer", "correct": 7, "incorrect": 2},
+                    {"id": "z-extra", "statement": "Unsubmitted", "reference": "Answer", "correct": 3, "incorrect": 0},
+                ],
             })
         self.command("/publish", "publish")
         for team in ("a", "b"):
@@ -161,6 +165,12 @@ class Stand:
         with self.open(edge, self.score_route(edge) + "/stream", timeout=25) as stream:
             assert stream.status == 200 and "text/event-stream" in stream.headers["Content-Type"]
             before = self.next_snapshot(stream)
+            while before["games"][number - 1]["status"] == "Configured":
+                before = self.next_snapshot(stream, before["version"])
+            assert before["games"][number - 1]["status"] == "Running"
+            for row in before["games"][number - 1]["rows"]:
+                assert len(row["tasks"]) == 2 and row["score"] == 0
+                assert all(cell["status"] == "NotSubmitted" and cell["points"] == 0 for cell in row["tasks"])
             hits = self.cache_hits()
             code, board = self.call(edge, self.score_route(edge))
             assert code == 200 and board["version"] >= before["version"]
@@ -201,11 +211,13 @@ class Stand:
         return self.state()["games"][number - 1]["status"] == "Completed"
 
 
-def verify_results_in_browser(stand):
+def verify_results_in_browser(stand, *, complete):
     from playwright.sync_api import expect, sync_playwright
 
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(channel="chromium")
+        executable = os.environ.get("STAND_BROWSER_EXECUTABLE")
+        browser = (playwright.chromium.launch(executable_path=executable)
+                   if executable else playwright.chromium.launch(channel="chromium"))
         try:
             page = browser.new_page()
             page.goto(stand.urls["frontend"] + "/")
@@ -213,18 +225,40 @@ def verify_results_in_browser(stand):
             expect(picker.locator(f'option[value="{stand.label}"]')).to_have_count(1, timeout=15000)
             picker.select_option(stand.label)
             section = page.get_by_role("region", name="Баллы и результаты")
-            expect(section.get_by_role("heading", name="Онлайн-таблица")).to_be_visible(timeout=15000)
+            live = section.get_by_role("heading", name="Онлайн-таблица").locator("..")
             official = section.get_by_role("heading", name="Официальные результаты").locator("..")
             final = official.get_by_role("table", name="Турнирный зачёт")
-            expect(final.get_by_role("row").nth(1).locator("td")).to_have_text(["1", "Team a", "200", "Да"], timeout=15000)
-            expect(final.get_by_role("row").nth(2).locator("td")).to_have_text(["2", "Team b", "196", ""])
-            for game in ("g1", "g2"):
+            entries = [["1", "Team a", "200" if complete else "100", "Да" if complete else ""],
+                       ["2", "Team b", "196" if complete else "98", ""]]
+            for index, row in enumerate(entries, start=1):
+                expect(final.get_by_role("row").nth(index).locator("td")).to_have_text(row, timeout=15000)
+
+            games = ["g1", "g2"] if complete else ["g1"]
+            for game in games:
                 table = official.get_by_role("table", name=game, exact=True)
                 expect(table.get_by_role("row").nth(1).locator("td")).to_have_text(["1", "Team a", "7", "100"])
                 expect(table.get_by_role("row").nth(2).locator("td")).to_have_text(["2", "Team b", "2", "98"])
+
+            first = live.get_by_role("table", name="g1", exact=True)
+            upheld = first.locator('[data-score-status="AppealUpheld"]')
+            rejected = first.locator('[data-score-status="AppealRejected"]')
+            expect(upheld).to_have_text("7 · Апелляция удовлетворена")
+            expect(upheld).to_have_css("background-color", "rgb(215, 240, 221)")
+            expect(rejected).to_have_text("2 · Апелляция отклонена")
+            expect(rejected).to_have_css("background-color", "rgb(249, 209, 207)")
+            expect(rejected).to_have_css("border-top-color", "rgb(179, 37, 41)")
+            expect(rejected).to_have_css("border-top-width", "2px")
+            expect(first.locator('[data-score-status="NotSubmitted"]')).to_have_text(["0 · Не сдано", "0 · Не сдано"])
+            if complete:
+                second = live.get_by_role("table", name="g2", exact=True)
+                expect(second.locator('[data-score-status="Correct"]')).to_have_css("background-color", "rgb(255, 240, 166)")
+                expect(second.locator('[data-score-status="Incorrect"]')).to_have_css("background-color", "rgb(249, 209, 207)")
         finally:
             browser.close()
-    print("PASS: browser displays both official games and the winner at 200:196", flush=True)
+    if complete:
+        print("PASS: browser displays all task states, both official games and the winner at 200:196", flush=True)
+    else:
+        print("PASS: browser shows the intermediate standings without a winner", flush=True)
 
 
 def main(args, *, restart=None):
@@ -233,7 +267,9 @@ def main(args, *, restart=None):
         wait(f"{service} healthy", lambda: stand.healthy(service))
     if args.frontend:
         with stand.open("frontend", "/") as page:
-            assert page.status == 200 and b'/integration/results.js' in page.read()
+            document = page.read()
+            assert page.status == 200 and b'/integration/results.js' in document
+            assert b'/integration/results.css' in document
         with stand.open("frontend", "/integration/results.js") as asset:
             assert asset.status == 200 and b"EventSource" in asset.read()
         assert stand.call("frontend", "/internal/diagnostics")[0] == 404
@@ -261,6 +297,12 @@ def main(args, *, restart=None):
             print("PASS: Tournament, Scores and Simulator restart with persistent state", flush=True)
         return
     wait("GameFinalized reaches Tournament", lambda: stand.game_finalized(1))
+    status, intermediate = stand.call("results", "/api" + stand.path + "/standings")
+    assert status == 200 and intermediate["status"] == "Active"
+    assert [row["totalPoints"] for row in intermediate["standings"]] == [100, 98]
+    assert not any(row["isWinner"] for row in intermediate["standings"])
+    if args.browser:
+        verify_results_in_browser(stand, complete=False)
     stand.game(2, edge)
     wait("GameFinalized reaches Tournament for second game", lambda: stand.game_finalized(2))
     wait("WinnerDetermined reaches Tournament", lambda: stand.state()["status"] == "Completed")
@@ -290,7 +332,7 @@ def main(args, *, restart=None):
             assert stand.game_finalized(number)
         print("PASS: both games and final table preserved after restart", flush=True)
     if args.browser:
-        verify_results_in_browser(stand)
+        verify_results_in_browser(stand, complete=True)
     print("PASS: official game results, next game, final standings and winner", flush=True)
 
 
