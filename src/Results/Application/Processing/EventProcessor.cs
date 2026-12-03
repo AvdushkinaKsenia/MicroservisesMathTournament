@@ -157,17 +157,11 @@ public sealed class EventProcessor(
 
         var existing = await db.Games
             .FirstOrDefaultAsync(
-                x => x.GameId == message.GameId,
+                x => x.TournamentId == message.TournamentId && x.GameId == message.GameId,
                 cancellationToken);
 
         if (existing is not null)
         {
-            if (existing.TournamentId != message.TournamentId)
-            {
-                return EventProcessingResult.Invalid(
-                    "Game belongs to another tournament.");
-            }
-
             return EventProcessingResult.Success();
         }
 
@@ -201,19 +195,13 @@ public sealed class EventProcessor(
 
         var game = await db.Games
             .FirstOrDefaultAsync(
-                x => x.GameId == message.GameId,
+                x => x.TournamentId == message.TournamentId && x.GameId == message.GameId,
                 cancellationToken);
 
         if (game is null)
         {
             return EventProcessingResult.Pending(
                 "Waiting for GameStartedForResults.");
-        }
-
-        if (game.TournamentId != message.TournamentId)
-        {
-            return EventProcessingResult.Invalid(
-                "Game belongs to another tournament.");
         }
 
         if (data.ValueKind != JsonValueKind.String
@@ -258,19 +246,13 @@ public sealed class EventProcessor(
 
         var game = await db.Games
             .FirstOrDefaultAsync(
-                x => x.GameId == message.GameId,
+                x => x.TournamentId == message.TournamentId && x.GameId == message.GameId,
                 cancellationToken);
 
         if (game is null)
         {
             return EventProcessingResult.Pending(
                 "Waiting for GameStartedForResults.");
-        }
-
-        if (game.TournamentId != message.TournamentId)
-        {
-            return EventProcessingResult.Invalid(
-                "Game belongs to another tournament.");
         }
 
         var tournament = await db.Tournaments

@@ -64,18 +64,19 @@ public sealed class TournamentFinalizer(
             .Select(x => x.GameId)
             .ToListAsync(cancellationToken);
 
-        await RebuildStandingsAsync(
-            tournamentId,
-            tournament.ExpectedTeamIdsJson,
-            cancellationToken);
-
-        // Сохраняем строки, которые могли быть только что добавлены.
-        await db.SaveChangesAsync(cancellationToken);
-
         var allGamesFinalized = expectedGameIds.All(
             id => finalizedGameIds.Contains(
                 id,
                 StringComparer.Ordinal));
+
+        await RebuildStandingsAsync(
+            tournamentId,
+            tournament.ExpectedTeamIdsJson,
+            allGamesFinalized,
+            cancellationToken);
+
+        // Сохраняем строки, которые могли быть только что добавлены.
+        await db.SaveChangesAsync(cancellationToken);
 
         if (!allGamesFinalized)
         {
@@ -139,6 +140,7 @@ public sealed class TournamentFinalizer(
     private async Task RebuildStandingsAsync(
         string tournamentId,
         string expectedTeamIdsJson,
+        bool allGamesFinalized,
         CancellationToken cancellationToken)
     {
         var teamIds = JsonSerializer.Deserialize<string[]>(
@@ -195,7 +197,7 @@ public sealed class TournamentFinalizer(
                 standing.TotalScore = item.TotalScore;
                 standing.TotalPoints = item.TotalPoints;
                 standing.Place = item.Place;
-                standing.IsWinner = item.IsWinner;
+                standing.IsWinner = allGamesFinalized && item.IsWinner;
             }
             else
             {
@@ -207,7 +209,7 @@ public sealed class TournamentFinalizer(
                         TotalScore = item.TotalScore,
                         TotalPoints = item.TotalPoints,
                         Place = item.Place,
-                        IsWinner = item.IsWinner
+                        IsWinner = allGamesFinalized && item.IsWinner
                     });
             }
         }

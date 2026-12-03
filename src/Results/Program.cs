@@ -12,11 +12,11 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
     Args = args
 });
 
-// Ограничиваем размер входящего HTTP-запроса.
+// ScoresReady v2 может содержать до 8192 идентификаторов вердиктов.
 builder.WebHost.ConfigureKestrel(options =>
     options.Limits.MaxRequestBodySize =
         builder.Configuration.GetValue<long?>(
-            "Results:MaxRequestBodySizeBytes") ?? 131072);
+            "Results:MaxRequestBodySizeBytes") ?? 512 * 1024);
 
 builder.Services.AddOpenApi();
 builder.Services.AddSingleton(TimeProvider.System);

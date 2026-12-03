@@ -46,6 +46,7 @@ public static class ResultsEndpoints
             });
         }
 
+        var completed = tournament.Status == "Completed";
         var standings = await db.TournamentStandings
             .AsNoTracking()
             .Where(x => x.TournamentId == tournamentId)
@@ -57,7 +58,7 @@ public static class ResultsEndpoints
                 x.TotalScore,
                 x.TotalPoints,
                 x.Place,
-                x.IsWinner
+                IsWinner = completed && x.IsWinner
             })
             .ToListAsync(cancellationToken);
 
