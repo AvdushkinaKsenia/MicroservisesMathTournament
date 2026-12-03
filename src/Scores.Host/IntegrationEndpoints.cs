@@ -10,18 +10,22 @@ internal static class IntegrationEndpoints
     {
         app.MapPost("/internal/events", ReceiveAsync)
             .WithSummary("Receive an authenticated integration event")
+            .WithDescription("Authorization: Bearer configured for the envelope producer. The producer, message type and version are checked together.")
             .Accepts<EventEnvelope<JsonElement>>("application/json")
             .Produces(202).Produces<ApiError>(400).Produces<ApiError>(401)
             .Produces<ApiError>(403).Produces<ApiError>(409).Produces(413).Produces<ApiError>(415);
         app.MapGet("/internal/diagnostics", DiagnosticsAsync)
             .WithSummary("Read Scores operational diagnostics (Operator)")
+            .WithDescription("Authorization: Bearer configured for Scores Operator. Lists at most 100 conflicts and 100 dead letters.")
             .Produces<ScoreDiagnostics>().Produces<ApiError>(403);
         app.MapPost("/internal/outbox/{id}/retry", RetryAsync)
             .WithSummary("Requeue a dead letter and audit the decision (Operator)")
+            .WithDescription("Authorization: Bearer configured for Scores Operator. Submit a new commandId and a reason.")
             .Produces(204).Produces<ApiError>(400).Produces<ApiError>(403)
             .Produces<ApiError>(404).Produces<ApiError>(409);
         app.MapPost("/internal/quarantine/{id}/resolve", ResolveAsync)
             .WithSummary("Resolve or replace a subject conflict and audit the decision (Operator)")
+            .WithDescription("Authorization: Bearer configured for Scores Operator. Decisions are discard, replace, and adopt-manifest.")
             .Produces(204).Produces<ApiError>(400).Produces<ApiError>(403)
             .Produces<ApiError>(404).Produces<ApiError>(409);
     }
@@ -56,7 +60,8 @@ internal static class IntegrationEndpoints
     }
 
     private static async Task<ScoreDiagnostics> DiagnosticsAsync(
-        HttpRequest request, ScoresOptions options, IDbContextFactory<ScoresDb> factory, CancellationToken cancellationToken)
+        HttpRequest request, ScoresOptions options, IDbContextFactory<ScoresDb> factory, ScoreboardFeed feed,
+        CancellationToken cancellationToken)
     {
         RequireOperator(request, options);
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
@@ -69,7 +74,7 @@ internal static class IntegrationEndpoints
         return new(
             await db.Inbox.CountAsync(x => x.Status == InboxStatus.Pending, cancellationToken),
             await db.Outbox.CountAsync(x => x.Status == OutboxStatus.Pending, cancellationToken),
-            issues, dead);
+            issues, dead, feed.Counters);
     }
 
     private static async Task<IResult> RetryAsync(string id, OperatorCommand command, HttpRequest request,
@@ -144,4 +149,5 @@ internal sealed record OperatorCommand(string CommandId, string Reason);
 internal sealed record ResolutionCommand(string CommandId, string Reason, string Decision, string? ReplacementId = null);
 internal sealed record ScoreIssue(string Id, string TournamentId, string? GameId, string? Code, bool Blocking);
 internal sealed record DeadLetterInfo(string Id, string Destination, string? Error, int Attempts);
-internal sealed record ScoreDiagnostics(int Pending, int OutboxPending, IReadOnlyList<ScoreIssue> Quarantine, IReadOnlyList<DeadLetterInfo> DeadLetters);
+internal sealed record ScoreDiagnostics(int Pending, int OutboxPending, IReadOnlyList<ScoreIssue> Quarantine,
+    IReadOnlyList<DeadLetterInfo> DeadLetters, CacheCounters Cache);

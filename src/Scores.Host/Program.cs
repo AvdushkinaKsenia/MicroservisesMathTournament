@@ -9,6 +9,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddDbContextFactory<ScoresDb>(db => db.UseSqlite(options.ConnectionString));
 builder.Services.AddOpenApi();
 builder.Services.AddSingleton<ScoreWrites>();
+builder.Services.AddSingleton<ScoreboardFeed>();
 builder.Services.AddSingleton<ScoreInbox>();
 builder.Services.AddHttpClient("outbox", client => client.Timeout = TimeSpan.FromSeconds(3))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
@@ -31,5 +32,6 @@ app.Use(async (context, next) =>
 
 app.MapGet("/health", () => TypedResults.Ok(new { service = "scores", status = "ok" }));
 IntegrationEndpoints.Map(app);
+PublicEndpoints.Map(app);
 app.MapOpenApi();
 await app.RunAsync();

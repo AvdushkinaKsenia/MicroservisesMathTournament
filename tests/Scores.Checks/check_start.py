@@ -3,7 +3,7 @@ from score_harness import event, reserve, running, started, tournament, wait
 with running() as (host, peer):
     tables = {row[0].lower() for row in host.query("select name from sqlite_master where type='table'")}
     assert {"__efmigrationshistory", "games", "inbox", "operator_audit", "outbox", "tournaments"} <= tables
-    assert len(host.query("select migrationid from __efmigrationshistory")) == 1
+    assert any("InitialScores" in migration for (migration,) in host.query("select migrationid from __efmigrationshistory"))
 
     projection = tournament()
     assert host.request("/internal/events", projection)[0] == 401

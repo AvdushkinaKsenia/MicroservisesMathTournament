@@ -58,13 +58,13 @@ internal static class EventProtocol
         Check(EventId(message.Id) && Key(message.TournamentId) &&
             (forTournament ? message.GameId is null : Key(message.GameId)) &&
             message.CorrelationId == message.TournamentId &&
-            (message.CausationId is null || EventId(message.CausationId)) && Utc(message.OccurredAt));
+            (message.CausationId is null || Key(message.CausationId)) && Utc(message.OccurredAt));
 
         switch (message.Type)
         {
             case TournamentStartedForScores.MessageType:
                 var t = Body<TournamentStartedForScores>(message);
-                Check(Text(t.Name, 256) && DistinctKeys(t.GameIds, 1, 200) &&
+                Check(Text(t.Name, 256) && DistinctKeys(t.GameIds, 1, 32) &&
                     DistinctKeys(t.JuryIds, 1, 200) && Key(t.SeniorJuryId) &&
                     t.Teams is { Count: >= 2 and <= 200 } &&
                     t.Teams.All(x => x is not null && Key(x.Id) && Text(x.Name, 256)) &&
@@ -123,8 +123,7 @@ internal static class EventProtocol
         message.Data.Deserialize<T>(Json) ?? throw new JsonException("Missing event data");
 
     internal static bool EventId(string? value) =>
-        value is { Length: 32 } && Guid.TryParseExact(value, "N", out var id) && id != Guid.Empty &&
-        string.Equals(id.ToString("N"), value, StringComparison.Ordinal);
+        value is { Length: 32 } && Guid.TryParseExact(value, "N", out var id) && id != Guid.Empty;
 
     internal static bool Key(string? value) => Text(value, 128);
     internal static bool Text(string? value, int max) =>

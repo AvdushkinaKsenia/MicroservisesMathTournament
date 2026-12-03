@@ -40,7 +40,7 @@ internal sealed class ScoreWrites
     internal SemaphoreSlim Gate { get; } = new(1, 1);
 }
 
-internal sealed class ScoreInbox(IDbContextFactory<ScoresDb> factory, ScoreWrites writes, TimeProvider time)
+internal sealed class ScoreInbox(IDbContextFactory<ScoresDb> factory, ScoreWrites writes, TimeProvider time, ScoreboardFeed feed)
 {
     internal async Task ReceiveAsync(EventEnvelope<JsonElement> message, CancellationToken cancellationToken)
     {
@@ -65,9 +65,10 @@ internal sealed class ScoreInbox(IDbContextFactory<ScoresDb> factory, ScoreWrite
                 Id = message.Id, TournamentId = message.TournamentId, GameId = message.GameId, Envelope = payload
             };
             db.Inbox.Add(receipt);
-            await DrainAsync(db, message.TournamentId, receipt, cancellationToken);
+            var snapshot = await DrainAsync(db, message.TournamentId, receipt, cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
+            feed.Committed(snapshot);
         }
         finally
         {
@@ -82,14 +83,16 @@ internal sealed class ScoreInbox(IDbContextFactory<ScoresDb> factory, ScoreWrite
         {
             await using var reader = await factory.CreateDbContextAsync(cancellationToken);
             var ids = await reader.Inbox.Where(x => x.Status == InboxStatus.Pending)
-                .Select(x => x.TournamentId).Distinct().ToListAsync(cancellationToken);
+                .Select(x => x.TournamentId).Union(reader.Tournaments.Where(x => x.SnapshotJson == null).Select(x => x.Id))
+                .ToListAsync(cancellationToken);
             foreach (var tournament in ids)
             {
                 await using var db = await factory.CreateDbContextAsync(cancellationToken);
                 await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
-                await DrainAsync(db, tournament, null, cancellationToken);
+                var snapshot = await DrainAsync(db, tournament, null, cancellationToken);
                 await db.SaveChangesAsync(cancellationToken);
                 await tx.CommitAsync(cancellationToken);
+                feed.Committed(snapshot);
             }
         }
         finally
@@ -140,11 +143,12 @@ internal sealed class ScoreInbox(IDbContextFactory<ScoresDb> factory, ScoreWrite
             IntegrationEndpoints.Audit(db, operation, id, command, request.ReplacementId, time);
             // Make the audited candidate and current facts visible to the regular drain inside this transaction.
             await db.SaveChangesAsync(cancellationToken);
-            await DrainAsync(db, receipt.TournamentId, null, cancellationToken);
+            var snapshot = await DrainAsync(db, receipt.TournamentId, null, cancellationToken);
             if (request.Decision == "adopt-manifest" && receipt.Status != InboxStatus.Applied)
                 throw new ScoreRequestException(409, "manifest_still_invalid");
             await db.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
+            feed.Committed(snapshot);
         }
         finally
         {
@@ -203,7 +207,7 @@ internal sealed class ScoreInbox(IDbContextFactory<ScoresDb> factory, ScoreWrite
             TournamentStartedForScores.MessageType || ScoreResults.IsResult(original.Type);
     }
 
-    private async Task DrainAsync(ScoresDb db, string tournamentId, InboxRecord? incoming, CancellationToken cancellationToken)
+    private async Task<ScoreboardSnapshot?> DrainAsync(ScoresDb db, string tournamentId, InboxRecord? incoming, CancellationToken cancellationToken)
     {
         var tournament = await db.Tournaments.FindAsync([tournamentId], cancellationToken);
         var context = new ScoreContext(db, tournamentId, tournament);
@@ -239,5 +243,6 @@ internal sealed class ScoreInbox(IDbContextFactory<ScoresDb> factory, ScoreWrite
         } while (progress);
 
         context.SaveGames();
+        return ScoreboardProjection.Store(context);
     }
 }

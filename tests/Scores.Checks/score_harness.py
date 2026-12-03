@@ -157,9 +157,9 @@ class Host:
         return json.loads(self.query("select state from games where tournamentId=? and gameId=?", tournament, game)[0][0])
 
     def stream(self, path):
-        http = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        http.request("GET", path)
-        return http, http.getresponse()
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        connection.request("GET", path)
+        return connection, connection.getresponse()
 
 
 @contextlib.contextmanager

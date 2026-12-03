@@ -18,8 +18,8 @@ internal static class ScoreLifecycle
         if (message.Type == TournamentStartedForScores.MessageType)
         {
             var projection = EventProtocol.Body<TournamentStartedForScores>(message);
-            if (context.Tournament is not null)
-                return Equivalent(context.Tournament.Projection, projection)
+            if (context.Projection is { } existing)
+                return SameTournament(existing, projection)
                     ? Application.Applied
                     : Application.Quarantine("tournament_projection_conflict");
 
@@ -148,11 +148,10 @@ internal static class ScoreLifecycle
         left.Tasks.ToHashSet().SetEquals(right.Tasks) && left.Modifiers.Count == right.Modifiers.Count &&
         left.Modifiers.All(x => right.Modifiers.TryGetValue(x.Key, out var value) && x.Value == value);
 
-    private static bool Equivalent<T>(string prior, T next)
-    {
-        using var document = JsonDocument.Parse(prior);
-        return JsonElement.DeepEquals(document.RootElement, JsonSerializer.SerializeToElement(next, EventProtocol.Json));
-    }
+    private static bool SameTournament(TournamentStartedForScores left, TournamentStartedForScores right) =>
+        left.Name == right.Name && left.SeniorJuryId == right.SeniorJuryId &&
+        left.GameIds.SequenceEqual(right.GameIds, StringComparer.Ordinal) &&
+        SameSet(left.JuryIds, right.JuryIds) && left.Teams.ToHashSet().SetEquals(right.Teams);
 
     private static void Reply(ScoresDb db, EventEnvelope<JsonElement> cause, string type, string attempt, string? reason, TimeProvider time) =>
         ScoreOutbox.Enqueue(db, "tournament", cause.TournamentId, cause.GameId, cause.Id, type, 1,

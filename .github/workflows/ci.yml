@@ -16,3 +16,4 @@ jobs:
       - run: python3 tests/Scores.Checks/check_start.py
       - run: python3 tests/Scores.Checks/check_facts.py
       - run: python3 tests/Scores.Checks/check_recovery.py
+      - run: python3 tests/Scores.Checks/check_public.py

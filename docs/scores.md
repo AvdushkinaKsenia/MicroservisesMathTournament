@@ -7,12 +7,16 @@
 | Ключ | Назначение |
 |---|---|
 | `Scores__Database` | Путь к собственной SQLite |
-| `Scores__ProducerTokens__tournament`, `__team`, `__checking`, `__results` | Отдельный Bearer-токен каждого производителя, согласованный с отправителем |
+| `Scores__ProducerTokens__tournament`, `Scores__ProducerTokens__team`, `Scores__ProducerTokens__checking`, `Scores__ProducerTokens__results` | Отдельный Bearer-токен каждого производителя, согласованный с отправителем |
 | `Scores__ServiceToken` | Bearer-токен Scores, согласованный с Tournament и Results |
 | `Scores__OperatorToken` | Отдельный токен операций восстановления и диагностики |
 | `Scores__TournamentEvents`, `Scores__ResultsEvents` | Полные URL HTTP-входов соседних ролей |
+| `Scores__CacheSeconds` | Время жизни кеша снимка, по умолчанию 10 секунд |
+| `Scores__MaxSseConnections`, `Scores__MaxSsePerTournament` | Лимиты активных SSE-подписок, по умолчанию 64 на сервис и 16 на турнир |
 
 Все шесть токенов обязательны, уникальны и задаются вне репозитория. Организатор использует свой интерфейс в Tournament. Scores принимает события через `POST /internal/events`. `GET /health` показывает готовность, а `GET /openapi/v1.json` описывает доступные HTTP-маршруты.
+
+Для интеграции с веткой Tournament сопоставьте `TournamentIntegration__Peers__scores__OutgoingToken` с `Scores__ProducerTokens__tournament`, а `TournamentIntegration__Peers__scores__ReplyToken` с `Scores__ServiceToken`. Настройте `TournamentIntegration__Peers__scores__Endpoint` на `POST /internal/events` сервиса Scores и `Scores__TournamentEvents` на одноимённый маршрут Tournament. Для настоящего межхостового запуска потребуются HTTPS-адреса и сертификаты. Процессные проверки используют локальные HTTP-адреса.
 
 ```powershell
 dotnet restore MathTournament.sln
@@ -47,3 +51,31 @@ Scores атомарно фиксирует Inbox, состояние и отве
 Оператор открывает `GET /internal/diagnostics`, затем вызывает `POST /internal/quarantine/{id}/resolve` с `commandId`, `reason`, `decision` и, для `replace`, `replacementId`. `discard` исключает конфликтный факт. `replace` ссылается на уже применённый факт того же производителя, турнира, игры и предмета. `adopt-manifest` выбирает полученный от штатного производителя исправленный манифест до заморозки баллов. Пересмотр манифеста, перепроверка готовности и аудит выполняются одной транзакцией. Ни одно решение оператора не добавляет очки или недостающие факты. Например, если манифест ссылается на недействительный вердикт, `discard` не разблокирует итог до получения согласованного манифеста.
 
 Повтор с тем же `commandId` и данными сохраняет предыдущий результат. Проверку восстановления после перезапуска, запрета доступа другим ролям и сохранения ID сообщения при повторе DLQ выполняет `python tests/Scores.Checks/check_recovery.py`.
+
+## Публичная таблица
+
+| Маршрут | Результат |
+|---|---|
+| `GET /tournaments/{id}/scoreboard` | Версия снимка, публичные команды, баллы, статусы задач и присланные Results места и очки |
+| `GET /tournaments/{id}/games/{gameId}/scores` | Одна игра из того же снимка |
+| `GET /tournaments/{id}/scoreboard/stream` | SSE с полным снимком в `data` и версией в `id` |
+
+Публичный снимок сохраняется вместе с изменением состояния. После коммита обновляется запись в кеше по турниру, затем тот же снимок поступает подписчикам. При переподключении клиент получает актуальный снимок. Подписки используют общий канал обновлений турнира в процессе Scores. Для медленного подписчика очередь оставляет последнее состояние. В `GET /internal/diagnostics` оператор видит `cache.hits` и `cache.misses`. Финальные `standings` и `winnerTeamIds` появляются после всех `GameFinalized` и применения `WinnerDetermined`.
+
+## Проверки и границы
+
+После сборки выполните:
+
+```powershell
+dotnet run --project tests/Contracts.Checks --no-build
+python tests/Scores.Checks/check_start.py
+python tests/Scores.Checks/check_facts.py
+python tests/Scores.Checks/check_recovery.py
+python tests/Scores.Checks/check_public.py
+```
+
+Последний сценарий проводит две игры двух команд через HTTP, проверяет GET/SSE, квоты, приватность, восстановление снимка и итог **200:196**, присланный HTTP-адаптером Results. Остальные сценарии проверяют миграции, порядок фактов, резервы, повторы, апелляции и восстановление после завершения процессов. В CI перечислены те же проверки.
+
+3 декабря 2026 года локально на .NET SDK 10.0.404 прошли `dotnet restore`, сборка без ошибок и предупреждений, проверки `Contracts.Checks` и все четыре процессных сценария. Отдельно проверено обновление SQLite с `InitialScores` до `PersistScoreboard` с сохранением турнира и восстановлением его снимка.
+
+Scores рассчитан на один экземпляр роли. Ограничения стенда включают 2 МиБ на HTTP-запрос, до 32 игр в проекции турнира, до 200 команд или задач в проекции и до 4096 ячеек на игру. Подписки и диагностические списки ограничены. Контракты соседних ролей сверены по `Shared.Contracts`. Сквозной запуск всех реальных сервисов потребует их сборок и согласованной конфигурации.

@@ -144,6 +144,12 @@ namespace Scores.Host.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("SnapshotJson")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("SnapshotVersion")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("Standings")
                         .HasColumnType("TEXT");
 

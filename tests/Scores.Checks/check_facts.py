@@ -104,6 +104,14 @@ with running() as (host, peer):
                  event("SolutionsClosed", start["data"]["solutionsDue"], tournament=tid),
                  event("AppealsClosed", start["data"]["appealsDue"], tournament=tid),
                  binding("x", "a", tour=tid), zero, team_seal(["x"], tour=tid), check_seal([zero["id"]], tour=tid)]
+        for j, fact in enumerate(facts):
+            fact["id"] = f"{1000 * (i + 1) + j:032x}"
+            fact["occurredAt"] = "2099-01-01T00:00:00Z"
+        start["data"].update(solutionsDue="2099-01-01T00:01:00Z", appealsDue="2099-01-01T00:02:00Z")
+        facts[1]["data"]["deadline"] = "2099-01-01T00:00:30Z"
+        facts[3]["data"] = start["data"]["solutionsDue"]
+        facts[4]["data"] = start["data"]["appealsDue"]
+        facts[-1]["data"]["verdictEventIds"] = [zero["id"]]
         random.Random(i).shuffle(facts)
         for fact in facts + [zero, start]:
             host.send(fact)

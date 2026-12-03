@@ -29,6 +29,8 @@ internal sealed class TournamentRecord
     public required string Projection { get; init; }
     public bool Completed { get; set; }
     public string? Standings { get; set; }
+    public long SnapshotVersion { get; set; }
+    public string? SnapshotJson { get; set; }
 }
 
 internal sealed class GameRecord
