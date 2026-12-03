@@ -98,6 +98,9 @@ internal sealed class ScoreInbox(IDbContextFactory<ScoresDb> factory, ScoreWrite
         }
     }
 
+    internal static EventEnvelope<JsonElement> Read(InboxRecord receipt) =>
+        JsonSerializer.Deserialize<EventEnvelope<JsonElement>>(receipt.Envelope, EventProtocol.Json)!;
+
     private async Task DrainAsync(ScoresDb db, string tournamentId, InboxRecord? incoming, CancellationToken cancellationToken)
     {
         var tournament = await db.Tournaments.FindAsync([tournamentId], cancellationToken);
@@ -108,7 +111,7 @@ internal sealed class ScoreInbox(IDbContextFactory<ScoresDb> factory, ScoreWrite
         context.Events = receipts;
 
         var pending = receipts.Where(x => x.Status == InboxStatus.Pending)
-            .Select(x => (Receipt: x, Message: JsonSerializer.Deserialize<EventEnvelope<JsonElement>>(x.Envelope, EventProtocol.Json)!))
+            .Select(x => (Receipt: x, Message: Read(x)))
             .OrderBy(x => x.Receipt.Id, StringComparer.Ordinal).ToList();
 
         bool progress;
@@ -128,6 +131,9 @@ internal sealed class ScoreInbox(IDbContextFactory<ScoresDb> factory, ScoreWrite
                 receipt.Blocking = outcome.Conflict is not null && outcome.Blocking;
                 progress = true;
             }
+            if (context.Projection is { } projection)
+                foreach (var id in projection.GameIds)
+                    progress |= ScoreFacts.CheckReady(db, context, id, time);
         } while (progress);
 
         context.SaveGames();

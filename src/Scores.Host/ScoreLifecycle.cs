@@ -32,6 +32,9 @@ internal static class ScoreLifecycle
             return Application.Applied;
         }
 
+        if (ScoreResults.IsResult(message.Type))
+            return ScoreResults.Apply(context, message);
+
         var tournament = context.Projection;
         if (tournament is null && message.Type != PreparationMessage.ReleaseScoreboard)
             return Application.Pending;
@@ -39,6 +42,8 @@ internal static class ScoreLifecycle
             return Application.Quarantine("unknown_game");
 
         var game = context.Game(message.GameId!);
+        if (ScoreFacts.IsFact(message.Type))
+            return ScoreFacts.Apply(context, game, message);
         switch (message.Type)
         {
             case PreparationMessage.ReserveScoreboard:
@@ -123,7 +128,7 @@ internal static class ScoreLifecycle
 
         var due = solutions ? game.Started.SolutionsDue : game.Started.AppealsDue;
         if (EventProtocol.Body<DateTimeOffset>(message) != due)
-            return Application.Quarantine("closure_deadline_mismatch");
+            return ScoreFacts.Conflict(game, "closure_deadline_mismatch");
 
         if (solutions)
             game.SolutionsClosed = true;

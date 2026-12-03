@@ -43,6 +43,9 @@ internal static class EventProtocol
             GameStartedForScores.MessageType or TournamentResultMessage.SolutionsClosed or
             TournamentResultMessage.AppealsClosed => ("tournament", 1),
             PreparationMessage.ReserveScoreboard => ("tournament", 2),
+            ScoresMessage.SolutionBound or ScoresMessage.TeamSealed => ("team", ScoresMessage.FactsVersion),
+            ScoresMessage.VerdictRecorded or ScoresMessage.ChecksSealed => ("checking", ScoresMessage.FactsVersion),
+            TournamentResultMessage.GameFinalized or TournamentResultMessage.WinnerDetermined => ("results", 1),
             _ => throw new ScoreRequestException(403, "event_type_forbidden")
         };
         if (owner != producer)
@@ -50,7 +53,7 @@ internal static class EventProtocol
         if (message.Version != version)
             throw new ScoreRequestException(400, "event_version_unsupported");
 
-        var forTournament = message.Type == TournamentStartedForScores.MessageType;
+        var forTournament = message.Type is TournamentStartedForScores.MessageType or TournamentResultMessage.WinnerDetermined;
         Check(EventId(message.Id) && Key(message.TournamentId) &&
             (forTournament ? message.GameId is null : Key(message.GameId)) &&
             message.CorrelationId == message.TournamentId &&
@@ -69,7 +72,8 @@ internal static class EventProtocol
             case PreparationMessage.ReserveScoreboard:
                 var r = Body<ReserveScoreboard>(message);
                 Check(Key(r.AttemptId) && Utc(r.Deadline) &&
-                    DistinctKeys(r.TeamIds, 2, 200) && DistinctKeys(r.TaskIds, 1, 200));
+                    DistinctKeys(r.TeamIds, 2, 200) && DistinctKeys(r.TaskIds, 1, 200) &&
+                    r.TeamIds.Count * r.TaskIds.Count <= 4096);
                 break;
             case PreparationMessage.ReleaseScoreboard:
                 Check(Key(Body<ReleaseReservation>(message).AttemptId));
@@ -86,6 +90,30 @@ internal static class EventProtocol
             case TournamentResultMessage.SolutionsClosed:
             case TournamentResultMessage.AppealsClosed:
                 Check(Utc(Body<DateTimeOffset>(message)));
+                break;
+            case ScoresMessage.SolutionBound:
+                var b = Body<SolutionBinding>(message);
+                Check(Key(b.AnonymousId) && Key(b.TeamId) && Key(b.TaskId) && Key(b.FormType));
+                break;
+            case ScoresMessage.VerdictRecorded:
+                var v = Body<CheckingVerdict>(message);
+                Check(Key(v.AnonymousId) && Key(v.JuryId) && v.Authority is "Jury" or "Senior" &&
+                    (v.Revision == 1 && v.Outcome is "Correct" or "Incorrect" ||
+                     v.Revision == 2 && v.Outcome is "AppealUpheld" or "AppealRejected"));
+                break;
+            case ScoresMessage.TeamSealed:
+                Check(DistinctKeys(Body<TeamManifest>(message).AnonymousIds, 0, 4096));
+                break;
+            case ScoresMessage.ChecksSealed:
+                var ids = Body<ChecksManifest>(message).VerdictEventIds;
+                Check(DistinctKeys(ids, 0, 8192) && ids.All(EventId));
+                break;
+            case TournamentResultMessage.GameFinalized:
+            case TournamentResultMessage.WinnerDetermined:
+                var standings = Body<Standing[]>(message);
+                Check(standings.Length is >= 2 and <= 200 &&
+                    standings.All(x => x is not null && Key(x.TeamId) && x.Place >= 1 && x.Place <= standings.Length) &&
+                    DistinctKeys(standings.Select(x => x.TeamId).ToArray(), 2, 200));
                 break;
         }
     }

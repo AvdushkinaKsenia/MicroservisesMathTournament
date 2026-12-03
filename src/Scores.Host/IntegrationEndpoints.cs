@@ -32,7 +32,8 @@ internal static class IntegrationEndpoints
             return Results.Json(new ApiError("json_required"), statusCode: 415);
         try
         {
-            using var json = await JsonDocument.ParseAsync(request.Body, cancellationToken: cancellationToken);
+            using var json = await JsonDocument.ParseAsync(request.Body,
+                new JsonDocumentOptions { AllowDuplicateProperties = false }, cancellationToken);
             var names = new HashSet<string>(StringComparer.Ordinal)
                 { "id", "version", "type", "producer", "tournamentId", "gameId", "occurredAt", "correlationId", "causationId", "data" };
             if (json.RootElement.ValueKind != JsonValueKind.Object ||

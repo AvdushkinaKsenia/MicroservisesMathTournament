@@ -3,7 +3,7 @@ using Scores.Host;
 
 var builder = WebApplication.CreateBuilder(args);
 var options = ScoresOptions.Load(builder.Configuration);
-builder.WebHost.ConfigureKestrel(server => server.Limits.MaxRequestBodySize = 512 * 1024);
+builder.WebHost.ConfigureKestrel(server => server.Limits.MaxRequestBodySize = 2 * 1024 * 1024);
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddDbContextFactory<ScoresDb>(db => db.UseSqlite(options.ConnectionString));
