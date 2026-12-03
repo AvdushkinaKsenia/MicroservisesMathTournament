@@ -15,6 +15,7 @@ internal static class EventProtocol
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         PropertyNameCaseInsensitive = false,
+        RespectRequiredConstructorParameters = true,
         NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.Strict
     };
 
@@ -89,7 +90,7 @@ internal static class EventProtocol
                 break;
             case TournamentResultMessage.SolutionsClosed:
             case TournamentResultMessage.AppealsClosed:
-                Check(Utc(Body<DateTimeOffset>(message)));
+                Check(UtcText(message.Data) && Utc(Body<DateTimeOffset>(message)));
                 break;
             case ScoresMessage.SolutionBound:
                 var b = Body<SolutionBinding>(message);
@@ -129,6 +130,9 @@ internal static class EventProtocol
     internal static bool Text(string? value, int max) =>
         value is { Length: > 0 } && value.Length <= max && !string.IsNullOrWhiteSpace(value) && !value.Any(char.IsControl);
     internal static bool Utc(DateTimeOffset value) => value != default && value.Offset == TimeSpan.Zero;
+    internal static bool UtcText(JsonElement value) => value.ValueKind == JsonValueKind.String &&
+        value.GetString() is { } timestamp &&
+        (timestamp.EndsWith('Z') || timestamp.EndsWith("+00:00", StringComparison.Ordinal));
     internal static bool Bounded(decimal value) => value is >= -1_000_000_000 and <= 1_000_000_000;
     internal static bool DistinctKeys(IReadOnlyList<string>? values, int min, int max) =>
         values is not null && values.Count >= min && values.Count <= max &&

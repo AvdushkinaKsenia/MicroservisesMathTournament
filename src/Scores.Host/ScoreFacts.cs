@@ -69,8 +69,7 @@ internal static class ScoreFacts
         {
             // A listed transport ID might be an identical verdict. Wait for listed facts
             // before deciding that an unlisted semantic key is truly extra.
-            var missingListed = game.ChecksManifest.Ids.Any(id =>
-                !game.VerdictAliases.ContainsKey(id) && !context.Events.Any(x => x.Id == id && x.Status == InboxStatus.Quarantine));
+            var missingListed = game.ChecksManifest.Ids.Any(id => !game.VerdictAliases.ContainsKey(id));
             return missingListed ? Application.Pending : Conflict(game, "verdict_not_in_checks_manifest");
         }
 

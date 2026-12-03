@@ -101,6 +101,108 @@ internal sealed class ScoreInbox(IDbContextFactory<ScoresDb> factory, ScoreWrite
     internal static EventEnvelope<JsonElement> Read(InboxRecord receipt) =>
         JsonSerializer.Deserialize<EventEnvelope<JsonElement>>(receipt.Envelope, EventProtocol.Json)!;
 
+    internal async Task ResolveAsync(string id, ResolutionCommand request, CancellationToken cancellationToken)
+    {
+        var command = new OperatorCommand(request.CommandId, request.Reason);
+        EventProtocol.Check(request.Decision switch
+        {
+            "replace" => EventProtocol.EventId(request.ReplacementId) && request.ReplacementId != id,
+            "discard" or "adopt-manifest" => request.ReplacementId is null,
+            _ => false
+        });
+        var operation = "quarantine:" + request.Decision;
+
+        await writes.Gate.WaitAsync(cancellationToken);
+        try
+        {
+            await using var db = await factory.CreateDbContextAsync(cancellationToken);
+            await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+            if (await IntegrationEndpoints.IsRepeatAsync(db, operation, id, command, request.ReplacementId, cancellationToken))
+                return;
+            var receipt = await db.Inbox.FindAsync([id], cancellationToken)
+                ?? throw new ScoreRequestException(404, "quarantine_entry_not_found");
+            if (receipt.Status != InboxStatus.Quarantine)
+                throw new ScoreRequestException(409, "quarantine_entry_not_open");
+
+            if (request.Decision == "replace")
+            {
+                var replacement = await db.Inbox.FindAsync([request.ReplacementId!], cancellationToken);
+                if (replacement?.Status != InboxStatus.Applied || !SameSubject(Read(receipt), Read(replacement)))
+                    throw new ScoreRequestException(409, "replacement_not_applicable");
+            }
+
+            if (request.Decision == "adopt-manifest")
+                await ResetManifestAsync(db, receipt, cancellationToken);
+            else
+                receipt.Status = InboxStatus.Resolved;
+
+            receipt.Blocking = false;
+            IntegrationEndpoints.Audit(db, operation, id, command, request.ReplacementId, time);
+            // Make the audited candidate and current facts visible to the regular drain inside this transaction.
+            await db.SaveChangesAsync(cancellationToken);
+            await DrainAsync(db, receipt.TournamentId, null, cancellationToken);
+            if (request.Decision == "adopt-manifest" && receipt.Status != InboxStatus.Applied)
+                throw new ScoreRequestException(409, "manifest_still_invalid");
+            await db.SaveChangesAsync(cancellationToken);
+            await tx.CommitAsync(cancellationToken);
+        }
+        finally
+        {
+            writes.Gate.Release();
+        }
+    }
+
+    private static async Task ResetManifestAsync(ScoresDb db, InboxRecord receipt, CancellationToken cancellationToken)
+    {
+        var type = Read(receipt).Type;
+        if (type is not ScoresMessage.TeamSealed and not ScoresMessage.ChecksSealed)
+            throw new ScoreRequestException(409, "manifest_required");
+        var row = await db.Games.FindAsync([receipt.TournamentId, receipt.GameId!], cancellationToken)
+            ?? throw new ScoreRequestException(409, "game_not_ready_for_manifest");
+        var game = JsonSerializer.Deserialize<GameScoreState>(row.State, EventProtocol.Json)!;
+        if (game.Ready)
+            throw new ScoreRequestException(409, "score_snapshot_immutable");
+        var current = type == ScoresMessage.TeamSealed ? game.TeamManifest : game.ChecksManifest;
+        if (current is not null)
+        {
+            var prior = await db.Inbox.FindAsync([current.EventId], cancellationToken);
+            if (prior is not null)
+            {
+                prior.Status = InboxStatus.Resolved;
+                prior.Reason = "superseded_by_manifest:" + receipt.Id;
+            }
+        }
+        if (type == ScoresMessage.TeamSealed)
+            game.TeamManifest = null;
+        else
+            game.ChecksManifest = null;
+        row.State = JsonSerializer.Serialize(game, EventProtocol.Json);
+        receipt.Status = InboxStatus.Pending;
+        receipt.Reason = null;
+    }
+
+    private static bool SameSubject(EventEnvelope<JsonElement> original, EventEnvelope<JsonElement> replacement)
+    {
+        if (original.TournamentId != replacement.TournamentId || original.GameId != replacement.GameId ||
+            original.Producer != replacement.Producer || original.Type != replacement.Type)
+            return false;
+
+        if (original.Type == ScoresMessage.VerdictRecorded)
+        {
+            var left = EventProtocol.Body<CheckingVerdict>(original);
+            var right = EventProtocol.Body<CheckingVerdict>(replacement);
+            return left.AnonymousId == right.AnonymousId && left.Revision == right.Revision;
+        }
+
+        if (original.Type == ScoresMessage.SolutionBound)
+            return EventProtocol.Body<SolutionBinding>(original).AnonymousId ==
+                EventProtocol.Body<SolutionBinding>(replacement).AnonymousId;
+
+        return original.Type is ScoresMessage.TeamSealed or ScoresMessage.ChecksSealed or
+            TournamentResultMessage.SolutionsClosed or TournamentResultMessage.AppealsClosed or
+            TournamentStartedForScores.MessageType || ScoreResults.IsResult(original.Type);
+    }
+
     private async Task DrainAsync(ScoresDb db, string tournamentId, InboxRecord? incoming, CancellationToken cancellationToken)
     {
         var tournament = await db.Tournaments.FindAsync([tournamentId], cancellationToken);
