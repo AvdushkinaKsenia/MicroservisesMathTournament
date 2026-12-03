@@ -18,14 +18,14 @@ from tournament_saga import IntegrationProbe, tournament_environment, wait_for
 CUP = "/tournaments/cup"
 
 
-def configure(base, tokens):
+def configure(base, tokens, *, is_demo=False, windows=((3, 10), (2, 2))):
     owner = tokens["owner"]
     expect(base, 201, "POST", "/tournaments", token=owner, key="create", body={
         "id": "cup", "name": "Closing Cup", "starts": "2027-01-01T10:00:00Z",
         "ends": "2027-01-01T14:00:00Z", "regulation": "Tournament rules",
-        "jury": ["jury-a", "jury-b"], "senior": "jury-b",
+        "jury": ["jury-a", "jury-b"], "senior": "jury-b", "isDemo": is_demo,
     })
-    for index, (solutions, appeals) in enumerate(((3, 10), (2, 2)), start=1):
+    for index, (solutions, appeals) in enumerate(windows, start=1):
         game_id = f"g{index}"
         expect(base, 200, "PUT", f"{CUP}/games/{game_id}", token=owner, key=f"configure-{index}",
                revision=index, body={
