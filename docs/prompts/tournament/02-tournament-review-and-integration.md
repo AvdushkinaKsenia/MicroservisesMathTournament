@@ -2,7 +2,7 @@
 
 ## Контекст
 
-Я отвечаю за Tournament и адаптацию существующего фронтенда в учебном проекте [MicroservisesMathTournament](https://github.com/AvdushkinaKsenia/MicroservisesMathTournament). Мой [PR №2](https://github.com/AvdushkinaKsenia/MicroservisesMathTournament/pull/2), ветка `service/tournament`, целевая `develop`. Scores и Simulator — ответственность второго участника; Results, общая инфраструктура, Compose, CI и TwoPhaseLab — третьего. Ровно три бизнес-сервиса, отдельные БД; Simulator — вспомогательное приложение.
+Задача охватывает Tournament и адаптацию существующего фронтенда в проекте [MicroservisesMathTournament](https://github.com/AvdushkinaKsenia/MicroservisesMathTournament). Рабочий [PR №2](https://github.com/AvdushkinaKsenia/MicroservisesMathTournament/pull/2), ветка `service/tournament`, целевая `develop`. Scores, Simulator и Results разрабатываются в отдельных ветках. Ровно три бизнес-сервиса, отдельные БД; Simulator — вспомогательное приложение.
 
 Прочитай актуальную ветку/PR, `ARCHITECTURE.md`, `DEVELOPMENT_PLAN.md`, Issue №1 и доступные контракты Scores/Results. Если PR уже слит, не переписывай его историю: уточни базу новой ветки. Предыдущий обзор Tournament относился к коммиту `1dad555`; по нему уже есть отдельный Host, SQLite/EF Core, раздельные таблицы, слои, регистрация, Saga, контроль сроков, транзакции, Outbox/Inbox, авторизация, Demo, операторская диагностика и пауза доставки. Это не результат нового запуска и не гарантия отсутствия дефектов. Проверь актуальность замечаний, не переделывай работающую архитектуру с нуля.
 
