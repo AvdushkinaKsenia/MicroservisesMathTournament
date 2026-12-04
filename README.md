@@ -8,6 +8,9 @@
 
 Отдельный Simulator заменяет работу команды и службы проверок в демонстрации. Основной сценарий использует две команды, две игры и итог 200:196.
 
+Предыдущая версия проекта: [MathTournament](https://github.com/AvdushkinaKsenia/MathTournament).
+MicroservisesMathTournament – текущая версия проекта
+
 ## Запуск
 
 Для Docker-стенда нужны Git, .NET SDK 10, Python 3.12 или новее, OpenSSL, Docker Engine и Docker Compose v2. [Инструкция для свежего клона и локальной сборки](docs/integration.md) содержит команды запуска, адрес интерфейса и демонстрационный сценарий.
