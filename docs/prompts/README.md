@@ -1,0 +1,39 @@
+# Индекс промптов
+
+Файлы сгруппированы по сервисам и этапам работы. Для проверки текущего проекта используйте [сценарий сквозного тестирования](integration/02-final-end-to-end-test.md) и актуальные версии из [настроек интеграционной сборки](../../integration/assemble.py).
+
+## Проект и старт
+
+- [Стартовое задание по обследованию и плану нового проекта](project/00-project-start-and-repository-plan.md)
+
+Это задание относится к обследованию исходного проекта, согласованию архитектуры и плану создания нового репозитория. Оно не является отдельным первоначальным промптом на реализацию всего Tournament.
+
+## Tournament
+
+- [Доработки после ревью — короткая версия](tournament/01-tournament-review-fixes-short.md)
+- [Доработка Tournament и подготовка к интеграции](tournament/02-tournament-review-and-integration.md)
+- [Согласование диапазонов баллов и совместимости со Scores](tournament/03-score-range-compatibility-with-scores.md)
+
+Отдельного первичного задания на реализацию Tournament среди предоставленных материалов нет. Есть стартовое проектное задание и задания на последующие исправления и интеграцию.
+
+## Scores и Simulator
+
+- [Первоначальный промпт Scores](scores/01-scores-initial-prompt.md)
+- [Доработки Scores после ревью — короткая версия](scores/02-scores-review-fixes-short.md)
+- [Доработки Scores и Simulator после ревью — подробная версия](scores/03-scores-review-fixes-detailed.md)
+- [Апелляции, выбор жюри, повторная доставка и порядок событий в Simulator](scores/04-simulator-appeals-jury-and-redelivery.md)
+
+## Results
+
+- [Первоначальный промпт Results](results/01-results-initial-prompt.md)
+- [Критические исправления, Quarantine, тесты, Dockerfile и TwoPhaseLab](results/02-results-critical-fixes-quarantine-and-twophase-lab.md)
+- [Восстановление финализации и подключение тестов к CI](results/03-results-finalization-recovery-and-ci-followup.md)
+
+## Интеграция
+
+- [Общая инфраструктура, Compose, CAP, frontend и CI](integration/01-shared-infrastructure-compose-cap-and-frontend.md)
+- [Финальное сквозное тестирование](integration/02-final-end-to-end-test.md)
+
+## Документация
+
+- [Редактирование handoff-промптов Scores и Results](documentation/01-edit-handoff-scores-and-results-prompts.md)

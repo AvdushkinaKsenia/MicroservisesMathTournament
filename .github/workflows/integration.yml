@@ -1,0 +1,92 @@
+name: Check integration stand
+
+on:
+  push:
+    branches: [feature/integration]
+  pull_request:
+    paths:
+      - compose.yml
+      - compose.demo.yml
+      - integration/**
+      - tests/Integration/**
+      - .github/workflows/integration.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    env:
+      COMPOSE_PROJECT_NAME: math-tournament-ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Assemble pinned open PRs
+        run: |
+          git config user.name "Integration CI"
+          git config user.email "integration-ci@example.invalid"
+          git switch -c local/integration-ci
+          python3 integration/assemble.py
+      - name: Build assembled solution
+        run: dotnet build MathTournament.sln
+      - name: Contracts and participant checks
+        env:
+          SCORES_TOURNAMENT_DLL: src/Tournament/bin/Debug/net10.0/Tournament.dll
+        run: |
+          dotnet run --project tests/Contracts.Checks --no-build
+          dotnet test tests/Tournament.UnitTests --no-build
+          python3 -B tests/tournament_http.py
+          python3 -B tests/tournament_saga.py
+          python3 -B tests/tournament_results.py
+          python3 -B tests/tournament_operations.py
+          dotnet test tests/Scores.UnitTests --no-build
+          python3 -B tests/Scores.Checks/check_start.py
+          python3 -B tests/Scores.Checks/check_facts.py
+          python3 -B tests/Scores.Checks/check_recovery.py
+          python3 -B tests/Scores.Checks/check_public.py
+          python3 -B tests/Scores.Checks/check_simulator.py
+          python3 -B tests/Scores.Checks/check_tournament_peer.py
+          python3 -B tests/Scores.Checks/check_simulator_replay.py
+          dotnet run --project tests/Results.Checks --no-build
+          dotnet test tests/Results.Tests --no-build
+          dotnet test tests/TwoPhaseLab.Tests --no-build
+          dotnet run --project src/TwoPhaseLab --no-build -- "$RUNNER_TEMP/two-phase-lab"
+      - name: Validate Compose and build images
+        run: |
+          python3 integration/init.py
+          docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo --profile results config --quiet
+          python3 integration/build-images.py
+      - name: Prepare browser check
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/integration-browser"
+          "${RUNNER_TEMP}/integration-browser/bin/python" -m pip install playwright==1.55.0
+          "${RUNNER_TEMP}/integration-browser/bin/python" -m playwright install --with-deps chromium
+          sudo apt-get install -y libnss3-tools
+          mkdir -p "$HOME/.pki/nssdb"
+          if [ ! -f "$HOME/.pki/nssdb/cert9.db" ]; then
+            certutil -N --empty-password -d "sql:$HOME/.pki/nssdb"
+          fi
+          certutil -A -d "sql:$HOME/.pki/nssdb" -n "Math Tournament CI" -t "C,," -i integration/.stand/ca.crt
+      - name: Run the real service scenario
+        run: |
+          stand=(docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo --profile results)
+          "${stand[@]}" up -d --wait
+          "${RUNNER_TEMP}/integration-browser/bin/python" tests/Integration/scenario.py --frontend --full --browser --restart-command "${stand[@]}" restart
+      - name: Show stand logs on failure
+        if: failure()
+        run: |
+          if [ -f integration/.stand/.env ]; then
+            docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo --profile results logs --tail=80
+          fi
+      - name: Stop stand
+        if: always()
+        run: |
+          if [ -f integration/.stand/.env ]; then
+            docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo --profile results down --volumes
+          fi
