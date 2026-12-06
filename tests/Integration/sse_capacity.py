@@ -107,7 +107,11 @@ def verify_sse_capacity():
         assert len(live_logs["get"]) == live_get_count
 
         # Exercise pagehide while the browser is still available for request observation.
-        recovered.evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide'))")
+        recovered.evaluate("""() => {
+            window.dispatchEvent(new PageTransitionEvent('pagehide'));
+            const selector = document.querySelector('#tournament-select');
+            selector.append(new Option('Background update', 'background-update'));
+        }""")
         get_count, sse_count = len(log["get"]), len(log["sse"])
         recovered.wait_for_timeout(5500)
         assert len(log["get"]) == get_count and len(log["sse"]) == sse_count

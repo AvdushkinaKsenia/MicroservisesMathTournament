@@ -13,6 +13,7 @@ const live = document.createElement('div');
 const official = document.createElement('div');
 section.append(connection, live, official);
 let selected = '';
+let pageActive = true;
 let cleanup = () => {};
 
 const taskStatuses = {
@@ -93,7 +94,7 @@ function backoff(base, maximum, failures) {
 }
 
 function selectTournament() {
-    if (selector.value === selected) return;
+    if (!pageActive || selector.value === selected) return;
     cleanup();
     selected = selector.value;
     section.hidden = !selected;
@@ -310,9 +311,13 @@ selector.addEventListener('change', selectTournament);
 // Tournament populates the picker asynchronously and can restore its selection.
 new MutationObserver(selectTournament).observe(selector, { childList: true });
 window.addEventListener('pagehide', () => {
+    pageActive = false;
     cleanup();
     selected = '';
     section.hidden = true;
 });
-window.addEventListener('pageshow', selectTournament);
+window.addEventListener('pageshow', () => {
+    pageActive = true;
+    selectTournament();
+});
 selectTournament();
