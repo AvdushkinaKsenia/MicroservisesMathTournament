@@ -12,6 +12,7 @@ namespace Results.Tests;
 public sealed class InboxProcessorSchedulingTests
 {
     private const string TournamentId = "tournament-delayed";
+
     private const string IndependentTournamentId =
         "tournament-independent";
 
@@ -43,9 +44,7 @@ public sealed class InboxProcessorSchedulingTests
 
         try
         {
-            // -------------------------------------------------
             // ЭТАП 1. Создаём более 10 000 Pending-событий.
-            // -------------------------------------------------
 
             await using (var connection =
                          new SqliteConnection(connectionString))
@@ -65,7 +64,7 @@ public sealed class InboxProcessorSchedulingTests
 
                 db.InboxMessages.AddRange(waitingMessages);
 
-                // Независимый турнир также ожидает свою зависимость.
+                // Независимый турнир ожидает свою зависимость.
                 db.InboxMessages.Add(
                     CreateGameStartedMessage(
                         IndependentTournamentId,
@@ -84,7 +83,6 @@ public sealed class InboxProcessorSchedulingTests
 
                 Assert.Equal(0, processed);
 
-                // Все события основного турнира остаются Pending.
                 var pendingCount = await db.InboxMessages
                     .CountAsync(x =>
                         x.Status == InboxStatuses.Pending
@@ -92,7 +90,6 @@ public sealed class InboxProcessorSchedulingTests
 
                 Assert.Equal(WaitingEventsCount, pendingCount);
 
-                // За один проход обработано ограниченное количество.
                 var attemptedCount = await db.InboxMessages
                     .CountAsync(x => x.Attempts == 1);
 
@@ -110,17 +107,13 @@ public sealed class InboxProcessorSchedulingTests
                         message.NextAttemptAtUtc >
                         InitialTime.UtcDateTime));
 
-                // Ни одно корректное ожидающее событие
-                // не должно попасть в Quarantine.
                 Assert.Equal(
                     0,
                     await db.InboxMessages.CountAsync(
                         x => x.Status == InboxStatuses.Quarantined));
             }
 
-            // -------------------------------------------------
             // ЭТАП 2. Имитируем перезапуск Results.
-            // -------------------------------------------------
 
             timeProvider.SetUtcNow(
                 InitialTime.AddSeconds(3));
@@ -134,7 +127,6 @@ public sealed class InboxProcessorSchedulingTests
 
                 await db.Database.MigrateAsync();
 
-                // Проверяем сохранность всех Pending-событий.
                 Assert.Equal(
                     WaitingEventsCount + 1,
                     await db.InboxMessages.CountAsync(
@@ -146,8 +138,6 @@ public sealed class InboxProcessorSchedulingTests
                         x => x.Status == InboxStatuses.Pending
                              && x.TournamentId == TournamentId));
 
-                // Проверяем, что информация о повторной попытке
-                // также сохранилась после перезапуска.
                 var previouslyAttempted = await db.InboxMessages
                     .Where(x => x.Attempts > 0)
                     .ToListAsync();
@@ -162,9 +152,7 @@ public sealed class InboxProcessorSchedulingTests
                         message.NextAttemptAtUtc >
                         InitialTime.UtcDateTime));
 
-                // -------------------------------------------------
                 // ЭТАП 3. Добавляем поздние зависимости.
-                // -------------------------------------------------
 
                 db.InboxMessages.Add(
                     CreateTournamentStartedMessage(
@@ -188,10 +176,7 @@ public sealed class InboxProcessorSchedulingTests
                     db,
                     timeProvider);
 
-                // -------------------------------------------------
-                // ЭТАП 4. Проверяем, что новые зависимости
-                // попадают в обработку, несмотря на старую очередь.
-                // -------------------------------------------------
+                // ЭТАП 4. Проверяем обработку новых зависимостей.
 
                 var processedAfterDependencies =
                     await processor.ProcessBatchAsync(
@@ -208,9 +193,7 @@ public sealed class InboxProcessorSchedulingTests
                         x => x.TournamentId ==
                              IndependentTournamentId));
 
-                // -------------------------------------------------
                 // ЭТАП 5. Проверяем пробуждение старых событий.
-                // -------------------------------------------------
 
                 var mainGamesAfterWake = await db.Games
                     .CountAsync(x =>
@@ -218,15 +201,10 @@ public sealed class InboxProcessorSchedulingTests
 
                 Assert.True(mainGamesAfterWake > 0);
 
-                // После появления зависимости старые сообщения
-                // должны получить возможность повторной обработки.
                 var retryProcessor = CreateInboxProcessor(
                     db,
                     timeProvider);
 
-                // Обрабатываем очередь пакетами.
-                // Лимит нужен, чтобы тест не мог зависнуть
-                // при ошибке алгоритма планирования.
                 const int maxBatches = 250;
 
                 var totalProcessed = processedAfterDependencies;
@@ -248,17 +226,13 @@ public sealed class InboxProcessorSchedulingTests
 
                     totalProcessed += processed;
 
-                    // После разблокировки зависимости
-                    // очередь должна продвигаться.
                     Assert.True(
                         processed > 0,
                         $"Inbox stopped progressing. " +
                         $"Pending messages: {pendingCount}");
                 }
 
-                // -------------------------------------------------
                 // ЭТАП 6. Проверяем завершение всей очереди.
-                // -------------------------------------------------
 
                 var remainingPending = await db.InboxMessages
                     .CountAsync(x =>
@@ -284,8 +258,6 @@ public sealed class InboxProcessorSchedulingTests
 
                 Assert.Equal(1, processedIndependentMessages);
 
-                // Все ранее отложенные события получили
-                // возможность завершить обработку.
                 Assert.Equal(
                     0,
                     await db.InboxMessages.CountAsync(
@@ -293,22 +265,14 @@ public sealed class InboxProcessorSchedulingTests
 
                 Assert.True(totalProcessed >= WaitingEventsCount);
 
-                // -------------------------------------------------
                 // ЭТАП 7. Проверяем независимый турнир.
-                // -------------------------------------------------
 
                 Assert.True(
                     await db.Games.AnyAsync(x =>
                         x.TournamentId == IndependentTournamentId
                         && x.GameId == "independent-game"));
 
-                // -------------------------------------------------
                 // ЭТАП 8. Проверяем отсутствие побочных дублей.
-                //
-                // GameStarted не финализирует игру.
-                // Проверка реальной финализации и Outbox
-                // находится в ResultsProcessingTests.
-                // -------------------------------------------------
 
                 Assert.Equal(
                     0,
@@ -374,7 +338,6 @@ public sealed class InboxProcessorSchedulingTests
                 db,
                 timeProvider);
 
-            // Первая попытка.
             var firstResult = await processor.ProcessBatchAsync(
                 CancellationToken.None);
 
@@ -390,8 +353,6 @@ public sealed class InboxProcessorSchedulingTests
             Assert.True(
                 scheduledTime > InitialTime.UtcDateTime);
 
-            // Время не меняем.
-            // Повторная попытка не должна запускаться.
             var secondResult = await processor.ProcessBatchAsync(
                 CancellationToken.None);
 
@@ -405,13 +366,11 @@ public sealed class InboxProcessorSchedulingTests
                 scheduledTime,
                 message.NextAttemptAtUtc);
 
-            // Перемещаем время вперёд.
             timeProvider.SetUtcNow(
                 new DateTimeOffset(
                     scheduledTime,
                     TimeSpan.Zero));
 
-            // Теперь повторная попытка разрешена.
             var thirdResult = await processor.ProcessBatchAsync(
                 CancellationToken.None);
 
@@ -471,54 +430,127 @@ public sealed class InboxProcessorSchedulingTests
 
             var receivedAt = InitialTime.UtcDateTime;
 
-            // Записываем сообщение напрямую в старую схему,
-            // в которой ещё нет NextAttemptAtUtc.
-            await db.Database.ExecuteSqlRawAsync(
-                """
-                INSERT INTO InboxMessages
-                (
-                    Id,
-                    Type,
-                    Version,
-                    Producer,
-                    TournamentId,
-                    GameId,
-                    CorrelationId,
-                    CausationId,
-                    OccurredAtUtc,
-                    ReceivedAtUtc,
-                    PayloadJson,
-                    Fingerprint,
-                    Status,
-                    Attempts,
-                    ProcessedAtUtc,
-                    LastError
-                )
-                VALUES
-                (
-                    'legacy-pending-message',
-                    'GameStartedForResults',
-                    1,
-                    'tournament',
-                    'legacy-tournament',
-                    'legacy-game',
-                    'legacy-tournament',
-                    NULL,
-                    '2026-12-06 10:00:00',
-                    '2026-12-06 10:00:00',
-                    '{"data":{"solutionsDue":"2026-12-07T10:00:00Z","appealsDue":"2026-12-07T12:00:00Z"}}',
-                    'legacy-fingerprint',
-                    'Pending',
-                    3,
-                    NULL,
-                    'Waiting for tournament.'
-                );
-                """);
+            // ВАЖНО:
+            // Используем SqliteCommand вместо ExecuteSqlRawAsync.
+            // JSON передаётся отдельным параметром @payload.
+            // Фигурные скобки JSON больше не обрабатываются
+            // механизмом форматирования EF Core.
 
-            // Применяем новую миграцию.
+            await using (var command = connection.CreateCommand())
+            {
+                command.CommandText =
+                    """
+                    INSERT INTO InboxMessages
+                    (
+                        Id,
+                        Type,
+                        Version,
+                        Producer,
+                        TournamentId,
+                        GameId,
+                        CorrelationId,
+                        CausationId,
+                        OccurredAtUtc,
+                        ReceivedAtUtc,
+                        PayloadJson,
+                        Fingerprint,
+                        Status,
+                        Attempts,
+                        ProcessedAtUtc,
+                        LastError
+                    )
+                    VALUES
+                    (
+                        @id,
+                        @type,
+                        @version,
+                        @producer,
+                        @tournamentId,
+                        @gameId,
+                        @correlationId,
+                        @causationId,
+                        @occurredAt,
+                        @receivedAt,
+                        @payload,
+                        @fingerprint,
+                        @status,
+                        @attempts,
+                        @processedAt,
+                        @lastError
+                    );
+                    """;
+
+                command.Parameters.AddWithValue(
+                    "@id",
+                    oldMessageId);
+
+                command.Parameters.AddWithValue(
+                    "@type",
+                    "GameStartedForResults");
+
+                command.Parameters.AddWithValue(
+                    "@version",
+                    1);
+
+                command.Parameters.AddWithValue(
+                    "@producer",
+                    "tournament");
+
+                command.Parameters.AddWithValue(
+                    "@tournamentId",
+                    "legacy-tournament");
+
+                command.Parameters.AddWithValue(
+                    "@gameId",
+                    "legacy-game");
+
+                command.Parameters.AddWithValue(
+                    "@correlationId",
+                    "legacy-tournament");
+
+                command.Parameters.AddWithValue(
+                    "@causationId",
+                    DBNull.Value);
+
+                command.Parameters.AddWithValue(
+                    "@occurredAt",
+                    receivedAt);
+
+                command.Parameters.AddWithValue(
+                    "@receivedAt",
+                    receivedAt);
+
+                command.Parameters.AddWithValue(
+                    "@payload",
+                    """{"data":{"solutionsDue":"2026-12-07T10:00:00Z","appealsDue":"2026-12-07T12:00:00Z"}}""");
+
+                command.Parameters.AddWithValue(
+                    "@fingerprint",
+                    "legacy-fingerprint");
+
+                command.Parameters.AddWithValue(
+                    "@status",
+                    InboxStatuses.Pending);
+
+                command.Parameters.AddWithValue(
+                    "@attempts",
+                    3);
+
+                command.Parameters.AddWithValue(
+                    "@processedAt",
+                    DBNull.Value);
+
+                command.Parameters.AddWithValue(
+                    "@lastError",
+                    "Waiting for tournament.");
+
+                await command.ExecuteNonQueryAsync();
+            }
+
+            // Применяем новую миграцию и все последующие.
             await db.Database.MigrateAsync();
 
-            // Проверяем, что сообщение осталось в базе.
+            // Проверяем сохранность старого сообщения.
             var message = await db.InboxMessages
                 .SingleAsync(x => x.Id == oldMessageId);
 
@@ -536,9 +568,8 @@ public sealed class InboxProcessorSchedulingTests
                 "legacy-tournament",
                 message.TournamentId);
 
-            // Новое поле должно быть заполнено.
-            // Старое Pending-событие должно быть доступно
-            // для обработки, а не потеряно при миграции.
+            // Старое сообщение должно получить возможность
+            // повторной обработки после обновления схемы.
             Assert.Equal(
                 DateTime.MinValue,
                 message.NextAttemptAtUtc);
@@ -600,7 +631,6 @@ public sealed class InboxProcessorSchedulingTests
 
     private static DateTime GetReceivedAt(int index)
     {
-        // Первые 50 сообщений должны быть относительно новыми.
         if (index < InitiallyAttemptedCount)
         {
             return InitialTime
