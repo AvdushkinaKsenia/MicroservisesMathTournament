@@ -34,6 +34,8 @@
 - [Общая инфраструктура, Compose, CAP, frontend и CI](integration/01-shared-infrastructure-compose-cap-and-frontend.md)
 - [Финальное сквозное тестирование](integration/02-final-end-to-end-test.md)
 - [SSE при исчерпании подписок, оптимизация запросов итогов и повторная интеграция](integration/03-sse-capacity-and-review-followup.md) — PR №10, после ревью.
+- [Финальное критическое код-ревью](integration/04-final-integration-code-review.md) — PR №10, после исправлений SSE.
+- [Официальные итоги и дедлайн SSE-теста](integration/05-official-results-and-sse-test-deadline.md) — PR №10, исправления по итогам ревью.
 
 ## Документация
 
