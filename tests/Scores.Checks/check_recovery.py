@@ -97,14 +97,22 @@ with running() as (host, peer):
     assert host.request(correction_path, selected, "operator")[0] == 204
     assert host.game(tournament=tid)["cells"]["a"]["task"]["points"] == 5
     assert not host.game(tournament=tid)["ready"]
-    assert host.query("select status from inbox where id=?", alias["id"]) == [("Resolved",)]
+    supersession = "superseded_by_verdict:" + correction["id"]
 
     host.stop()
     host.start()
     assert not host.game(tournament=tid)["ready"]
+    board = f"/tournaments/{tid}/scoreboard"
+    corrected_snapshot = host.request(board)[1]
+    for original in (first, alias):
+        host.send(original)
+        assert host.query("select status, reason from inbox where id=?", original["id"]) == [
+            ("Resolved", supersession)]
     late_repeat = verdict("judge", tid)
     host.send(late_repeat)
-    assert host.query("select status from inbox where id=?", late_repeat["id"]) == [("Ignored",)]
+    assert host.query("select status, blocking from inbox where id=?", late_repeat["id"]) == [("Ignored", 0)]
+    assert host.request(board)[1] == corrected_snapshot
+    assert not peer.received(type="ScoresReady", tournamentId=tid)
     new_seal = seal(correction["id"], tid)
     host.send(new_seal)
     new_path = "/internal/quarantine/" + new_seal["id"] + "/resolve"
@@ -113,5 +121,23 @@ with running() as (host, peer):
     delivered = wait(lambda: peer.received(type="ScoresReady", tournamentId=tid))
     assert delivered[0][0]["data"] == dict(rows=[dict(teamId="a", score=5), dict(teamId="b", score=0)],
                                            appliedVerdicts=[correction["id"]])
+    frozen = host.request(board)[1]
 
-print("PASS: operator-only quarantine and DLQ recovery, manifest correction, persisted audit and immutable retry")
+    host.stop()
+    host.start()
+    host.send(first)
+    late_repeat = verdict("judge", tid)
+    host.send(late_repeat)
+    assert host.query("select status, blocking from inbox where id=?", late_repeat["id"]) == [("Ignored", 0)]
+
+    conflicting = verdict("senior", tid)
+    conflicting["data"]["authority"] = "Senior"
+    host.send(conflicting)
+    assert host.query("select status, reason, blocking from inbox where id=?", conflicting["id"]) == [
+        ("Quarantine", "verdict_conflict", 0)]
+    assert host.request(board)[1] == frozen
+    assert peer.received(type="ScoresReady", tournamentId=tid) == delivered
+    assert host.query("select count(*) from outbox where json_extract(Envelope,'$.type')='ScoresReady' "
+                      "and json_extract(Envelope,'$.tournamentId')=?", tid) == [(1,)]
+
+print("PASS: audited recovery, superseded verdicts across restarts, live Quarantine and immutable ScoresReady")

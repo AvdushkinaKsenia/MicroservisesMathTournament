@@ -1,4 +1,5 @@
 import json
+from contextlib import closing
 
 from score_harness import event, reserve, running, started, tournament, wait
 
@@ -54,6 +55,15 @@ def official(game):
                  game, producer="results")
 
 
+def open_available_slot(host):
+    connection, response = host.stream(STREAM)
+    if response.status == 200:
+        return connection, response
+    with closing(connection), response:
+        assert response.status == 429
+    return None
+
+
 with running() as (host, peer):
     assert host.request(BOARD)[0] == 404
     host.send(tournament(games=("g1", "g2")))
@@ -72,6 +82,19 @@ with running() as (host, peer):
         assert s1.getheader("Content-Type").startswith("text/event-stream")
         assert snapshot(s1) == snapshot(s2) == host.request(BOARD)[1]
         play(host, peer, "g1", s1)
+
+        # A viewer without an SSE slot can read the current projection from the cache.
+        cached = host.request("/internal/diagnostics", role="operator")[1]["cache"]
+        code, current = host.request(BOARD)
+        assert code == 200 and current["games"][0]["rows"][0]["score"] == 17.5
+        assert host.request("/internal/diagnostics", role="operator")[1]["cache"]["hits"] > cached["hits"]
+
+        # Keep the second subscriber connected and reuse the slot released by the first.
+        s1.close()
+        c1.close()
+        connection, response = wait(lambda: open_available_slot(host), seconds=25)
+        with closing(connection), response:
+            assert snapshot(response) == current
     finally:
         for response, connection in ((s1, c1), (s2, c2), (s3, c3)):
             response.close()

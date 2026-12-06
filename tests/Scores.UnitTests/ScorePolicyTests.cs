@@ -38,12 +38,23 @@ public sealed class ScorePolicyTests
         var game = ctx.Game(GameId);
         Record(ctx, 1, "Correct", "original");
         Record(ctx, 1, "Correct", "alias");
+        var original = game.Verdicts[AnonymousId][1].Value;
 
         var candidate = new CheckingVerdict(AnonymousId, 1, "Incorrect", "judge", "Jury");
         var replaced = ScoreFacts.AdoptVerdict(ctx, GameId, "corrected", candidate);
         Assert.Equal(new[] { "alias", "original" }, replaced.Order());
         Assert.Equal(new ScoreCell("Incorrect", 5m), game.Cells["a"]["task"]);
         Assert.Equal("corrected", game.VerdictAliases.Single().Value);
+
+        ctx.SupersededVerdicts.Add((GameId, original));
+        Assert.False(ctx.WasSuperseded("other-game", original));
+        Assert.Equal(Application.Skip, Deliver(ctx, "late-original", original));
+
+        var conflict = original with { JuryId = "senior", Authority = "Senior" };
+        Assert.Equal(Application.Quarantine("verdict_conflict"), Deliver(ctx, "new-conflict", conflict));
+        Assert.Equal(new ScoreCell("Incorrect", 5m), game.Cells["a"]["task"]);
+        Assert.Equal("corrected", game.VerdictAliases.Single().Value);
+        Assert.Empty(ctx.Outgoing);
     }
 
     [Fact]
@@ -89,12 +100,14 @@ public sealed class ScorePolicyTests
         Assert.Equal(new[] { "alias" }, payload.AppliedVerdicts);
     }
 
-    private static void Record(MatchContext ctx, int revision, string outcome, string id)
+    private static void Record(MatchContext ctx, int revision, string outcome, string id) =>
+        Assert.Equal(Application.Applied, Deliver(ctx, id, new(AnonymousId, revision, outcome, "judge", "Jury")));
+
+    private static Application Deliver(MatchContext ctx, string id, CheckingVerdict verdict)
     {
-        var verdict = new CheckingVerdict(AnonymousId, revision, outcome, "judge", "Jury");
         var envelope = new EventEnvelope<JsonElement>(id, 1, ScoresMessage.VerdictRecorded, "checking", "cup", GameId,
             Now, "cup", null, JsonSerializer.SerializeToElement(verdict));
-        Assert.Equal(Application.Applied, ScoreFacts.Apply(ctx, ctx.Game(GameId), envelope));
+        return ScoreFacts.Apply(ctx, ctx.Game(GameId), envelope);
     }
 
     private sealed class MatchContext : IScoreContext
@@ -110,8 +123,10 @@ public sealed class ScorePolicyTests
         public ScoreTournament? Tournament { get; set; } = new("cup",
             new("Cup", [new("a", "A")], [GameId], ["judge"], "senior"));
         public List<object?> Outgoing { get; } = [];
+        public HashSet<(string GameId, CheckingVerdict Verdict)> SupersededVerdicts { get; } = [];
         public GameScoreState Game(string id) => game;
         public bool HasBlockingFacts(string id) => false;
+        public bool WasSuperseded(string gameId, CheckingVerdict verdict) => SupersededVerdicts.Contains((gameId, verdict));
         public void Send<T>(string destination, string type, string? gameId, string cause, int version, T body, TimeProvider time) =>
             Outgoing.Add(body);
     }
