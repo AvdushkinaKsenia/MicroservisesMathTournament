@@ -35,9 +35,16 @@ public sealed class ResultsProcessingTests
 
         try
         {
-            // Первый запуск приложения:
-            // старая схема, снимок ScoresReady сохранён,
-            // но процесс завершился до вызова GameFinalizer.
+            // =================================================
+            // ПЕРВЫЙ ЗАПУСК
+            //
+            // Создаём старую схему базы данных.
+            // Сохраняем состояние турнира и игры.
+            // Inbox-сообщение записываем напрямую в SQLite,
+            // поскольку актуальная EF-модель уже содержит
+            // NextAttemptAtUtc, которого в старой схеме нет.
+            // =================================================
+
             await using (var firstConnection =
                          new SqliteConnection(connectionString))
             {
@@ -51,6 +58,7 @@ public sealed class ResultsProcessingTests
                 await using var firstDb =
                     new ResultsDbContext(firstOptions);
 
+                // Намеренно применяем только первоначальную миграцию.
                 await firstDb.GetService<IMigrator>()
                     .MigrateAsync("20261203172444_InitialResults");
 
@@ -87,31 +95,25 @@ public sealed class ResultsProcessingTests
                         UpdatedAtUtc = now
                     });
 
-                firstDb.InboxMessages.Add(
-                    new InboxMessageEntity
-                    {
-                        Id = EventId,
-                        Type = "ScoresReady",
-                        Version = 2,
-                        Producer = "scores",
-                        TournamentId = TournamentId,
-                        GameId = GameId,
-                        CorrelationId = TournamentId,
-                        CausationId = null,
-                        OccurredAtUtc = now,
-                        ReceivedAtUtc = now,
-                        PayloadJson = $$"""{"data":{{ScoresData}}}""",
-                        Fingerprint = "recovery-test-fingerprint",
-                        Status = InboxStatuses.Pending,
-                        Attempts = 0
-                    });
-
                 await firstDb.SaveChangesAsync();
+
+                // Записываем сообщение в старую схему напрямую.
+                // Это имитирует сообщение, сохранённое предыдущей
+                // версией Results до появления NextAttemptAtUtc.
+
+                await InsertLegacyInboxMessageAsync(
+                    firstConnection,
+                    now);
             }
 
-            // Второй запуск приложения:
-            // открываем ту же БД новым соединением и повторно
-            // обрабатываем идентичное событие ScoresReady.
+            // =================================================
+            // ВТОРОЙ ЗАПУСК
+            //
+            // Открываем ту же физическую SQLite-базу.
+            // Применяем оставшиеся миграции.
+            // Проверяем сохранность старого Inbox-сообщения.
+            // =================================================
+
             await using (var secondConnection =
                          new SqliteConnection(connectionString))
             {
@@ -124,10 +126,42 @@ public sealed class ResultsProcessingTests
 
                 await using var secondDb =
                     new ResultsDbContext(secondOptions);
+
+                // Применяем все актуальные миграции.
                 await secondDb.Database.MigrateAsync();
 
+                // Проверяем, что новая колонка действительно появилась.
+                var retryColumnExists =
+                    await secondDb.Database.SqlQueryRaw<int>(
+                        """
+                        SELECT COUNT(*) AS Value
+                        FROM pragma_table_info('InboxMessages')
+                        WHERE name = 'NextAttemptAtUtc'
+                        """)
+                        .SingleAsync();
+
+                Assert.Equal(1, retryColumnExists);
+
+                // Старое сообщение должно сохраниться после миграции.
                 var message = await secondDb.InboxMessages
                     .SingleAsync(x => x.Id == EventId);
+
+                Assert.Equal(
+                    InboxStatuses.Pending,
+                    message.Status);
+
+                Assert.Equal(0, message.Attempts);
+
+                Assert.Equal(TournamentId, message.TournamentId);
+                Assert.Equal(GameId, message.GameId);
+
+                Assert.Equal(
+                    "recovery-test-fingerprint",
+                    message.Fingerprint);
+
+                // =================================================
+                // ОБРАБОТКА СОБЫТИЯ
+                // =================================================
 
                 var timeProvider = new FixedTimeProvider(
                     new DateTimeOffset(
@@ -157,6 +191,10 @@ public sealed class ResultsProcessingTests
                 Assert.True(result.Processed);
                 Assert.False(result.Quarantined);
 
+                // =================================================
+                // ПРОВЕРКА ФИНАЛИЗАЦИИ
+                // =================================================
+
                 var game = await secondDb.Games
                     .SingleAsync(x => x.GameId == GameId);
 
@@ -178,7 +216,8 @@ public sealed class ResultsProcessingTests
                 Assert.Equal(
                     "Completed",
                     (await secondDb.Tournaments
-                        .SingleAsync(x => x.TournamentId == TournamentId))
+                        .SingleAsync(x =>
+                            x.TournamentId == TournamentId))
                     .Status);
 
                 Assert.Equal(
@@ -186,8 +225,13 @@ public sealed class ResultsProcessingTests
                     await secondDb.OutboxMessages.CountAsync(
                         x => x.TournamentId == TournamentId));
 
-                // Ещё одна доставка того же события не должна
-                // создавать повторные результаты и сообщения Outbox.
+                // =================================================
+                // ПОВТОРНАЯ ДОСТАВКА
+                //
+                // Повторная обработка того же события
+                // не должна создавать новые результаты.
+                // =================================================
+
                 var duplicateResult = await processor.ProcessAsync(
                     message,
                     CancellationToken.None);
@@ -203,6 +247,11 @@ public sealed class ResultsProcessingTests
                     2,
                     await secondDb.OutboxMessages.CountAsync(
                         x => x.TournamentId == TournamentId));
+
+                Assert.Equal(
+                    2,
+                    await secondDb.TournamentStandings.CountAsync(
+                        x => x.TournamentId == TournamentId));
             }
         }
         finally
@@ -214,6 +263,88 @@ public sealed class ResultsProcessingTests
                 File.Delete(databasePath);
             }
         }
+    }
+
+    // =====================================================
+    // Создание Inbox-сообщения в старой SQLite-схеме
+    // =====================================================
+
+    private static async Task InsertLegacyInboxMessageAsync(
+        SqliteConnection connection,
+        DateTime now)
+    {
+        await using var command = connection.CreateCommand();
+
+        command.CommandText =
+            """
+            INSERT INTO InboxMessages
+            (
+                Id,
+                Type,
+                Version,
+                Producer,
+                TournamentId,
+                GameId,
+                CorrelationId,
+                CausationId,
+                OccurredAtUtc,
+                ReceivedAtUtc,
+                PayloadJson,
+                Fingerprint,
+                Status,
+                Attempts,
+                ProcessedAtUtc,
+                LastError
+            )
+            VALUES
+            (
+                @id,
+                @type,
+                @version,
+                @producer,
+                @tournamentId,
+                @gameId,
+                @correlationId,
+                @causationId,
+                @occurredAt,
+                @receivedAt,
+                @payload,
+                @fingerprint,
+                @status,
+                @attempts,
+                @processedAt,
+                @lastError
+            );
+            """;
+
+        command.Parameters.AddWithValue("@id", EventId);
+        command.Parameters.AddWithValue("@type", "ScoresReady");
+        command.Parameters.AddWithValue("@version", 2);
+        command.Parameters.AddWithValue("@producer", "scores");
+        command.Parameters.AddWithValue("@tournamentId", TournamentId);
+        command.Parameters.AddWithValue("@gameId", GameId);
+        command.Parameters.AddWithValue("@correlationId", TournamentId);
+        command.Parameters.AddWithValue("@causationId", DBNull.Value);
+        command.Parameters.AddWithValue("@occurredAt", now);
+        command.Parameters.AddWithValue("@receivedAt", now);
+
+        command.Parameters.AddWithValue(
+            "@payload",
+            $$"""{"data":{{ScoresData}}}""");
+
+        command.Parameters.AddWithValue(
+            "@fingerprint",
+            "recovery-test-fingerprint");
+
+        command.Parameters.AddWithValue(
+            "@status",
+            InboxStatuses.Pending);
+
+        command.Parameters.AddWithValue("@attempts", 0);
+        command.Parameters.AddWithValue("@processedAt", DBNull.Value);
+        command.Parameters.AddWithValue("@lastError", DBNull.Value);
+
+        await command.ExecuteNonQueryAsync();
     }
 
     private sealed class FixedTimeProvider(
