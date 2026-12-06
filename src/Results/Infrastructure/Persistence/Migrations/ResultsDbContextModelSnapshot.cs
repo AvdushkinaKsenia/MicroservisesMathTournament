@@ -136,6 +136,9 @@ namespace MathTournament.ResultsService.Infrastructure.Persistence.Migrations
                     b.Property<string>("LastError")
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime>("NextAttemptAtUtc")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("OccurredAtUtc")
                         .HasColumnType("TEXT");
 
@@ -177,6 +180,8 @@ namespace MathTournament.ResultsService.Infrastructure.Persistence.Migrations
                     b.HasIndex("Fingerprint");
 
                     b.HasIndex("ReceivedAtUtc");
+
+                    b.HasIndex("Status", "NextAttemptAtUtc", "ReceivedAtUtc");
 
                     b.HasIndex("TournamentId", "GameId", "Status");
 

@@ -222,6 +222,7 @@ public sealed class EventIngestionService(
             Fingerprint = fingerprint,
             Status = status,
             Attempts = 0,
+            NextAttemptAtUtc = timeProvider.GetUtcNow().UtcDateTime,
             LastError = validationError
         };
 
@@ -315,6 +316,7 @@ public sealed class EventIngestionService(
                 Fingerprint = fingerprint,
                 Status = InboxStatuses.Quarantined,
                 Attempts = 0,
+                NextAttemptAtUtc = timeProvider.GetUtcNow().UtcDateTime,
                 LastError = $"Conflicting payload for event ID '{originalId}'."
             });
 

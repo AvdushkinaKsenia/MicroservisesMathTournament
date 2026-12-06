@@ -189,6 +189,12 @@ public static class QuarantineEndpoints
             message.Status = InboxStatuses.Pending;
             message.Attempts = 0;
             message.LastError = null;
+
+            // После Quarantine NextAttemptAtUtc = DateTime.MaxValue,
+            // поэтому без сброса событие никогда не станет доступным
+            // для InboxProcessor.
+            message.NextAttemptAtUtc =
+                timeProvider.GetUtcNow().UtcDateTime;
         }
         else
         {

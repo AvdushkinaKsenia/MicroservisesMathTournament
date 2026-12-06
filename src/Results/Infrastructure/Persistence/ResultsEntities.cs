@@ -48,6 +48,9 @@ public sealed class InboxMessageEntity
 
     public int Attempts { get; set; }
 
+    // Когда событие разрешено повторно обработать.
+    public DateTime NextAttemptAtUtc { get; set; }
+
     public DateTime? ProcessedAtUtc { get; set; }
 
     public string? LastError { get; set; }

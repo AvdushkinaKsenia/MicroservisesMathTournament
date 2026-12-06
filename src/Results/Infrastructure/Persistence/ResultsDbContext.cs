@@ -66,6 +66,13 @@ public sealed class ResultsDbContext(
             x.Status
         });
 
+        entity.HasIndex(x => new
+        {
+            x.Status,
+            x.NextAttemptAtUtc,
+            x.ReceivedAtUtc
+        });
+
         entity.HasIndex(x => x.ReceivedAtUtc);
 
         entity.HasIndex(x => x.Fingerprint);

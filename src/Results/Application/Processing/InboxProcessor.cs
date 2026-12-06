@@ -1,3 +1,4 @@
+
 using MathTournament.ResultsService.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -10,138 +11,167 @@ public sealed class InboxProcessor(
     ILogger<InboxProcessor> logger)
 {
     private const int BatchSize = 50;
-    private const int MaxAttempts = 10;
 
-    // За один запуск не сканируем бесконечную очередь.
-    private const int MaxScannedPerCall = 10000;
+    private static readonly TimeSpan InitialRetryDelay =
+        TimeSpan.FromSeconds(2);
+
+    private static readonly TimeSpan MaximumRetryDelay =
+        TimeSpan.FromMinutes(1);
 
     public async Task<int> ProcessBatchAsync(
         CancellationToken cancellationToken)
     {
-        var processedCount = 0;
-        var scannedCount = 0;
+        var now = timeProvider.GetUtcNow().UtcDateTime;
 
-        bool madeProgress;
+        var eligibleMessages = db.InboxMessages
+            .Where(x =>
+                x.Status == InboxStatuses.Pending
+                && x.NextAttemptAtUtc <= now);
 
-        do
+        // Первая часть: самые старые ожидающие сообщения.
+        var oldestMessages = await eligibleMessages
+            .OrderBy(x => x.NextAttemptAtUtc)
+            .ThenBy(x => x.ReceivedAtUtc)
+            .ThenBy(x => x.Id)
+            .Take(BatchSize)
+            .ToListAsync(cancellationToken);
+
+        // Вторая часть: самые новые сообщения.
+        // Они могут содержать зависимости, необходимые старым событиям.
+        var newestMessages = await eligibleMessages
+            .OrderByDescending(x => x.ReceivedAtUtc)
+            .ThenBy(x => x.NextAttemptAtUtc)
+            .ThenBy(x => x.Id)
+            .Take(BatchSize)
+            .ToListAsync(cancellationToken);
+
+        // Чередуем старые и новые сообщения, не добавляя дубликаты.
+        var messages = new List<InboxMessageEntity>(BatchSize);
+        var selectedIds = new HashSet<string>();
+
+        for (var i = 0;
+             i < BatchSize
+             && messages.Count < BatchSize;
+             i++)
         {
-            madeProgress = false;
-
-            // Курсор нужен, чтобы переходить к следующей странице,
-            // даже если предыдущие сообщения остались Pending.
-            DateTime? cursorReceivedAt = null;
-            string? cursorId = null;
-
-            while (scannedCount < MaxScannedPerCall)
+            if (i < oldestMessages.Count
+                && selectedIds.Add(oldestMessages[i].Id))
             {
-                var query = db.InboxMessages
-                    .Where(x => x.Status == InboxStatuses.Pending);
-
-                // Продолжаем выборку после последнего сообщения
-                // предыдущей страницы.
-                if (cursorReceivedAt.HasValue)
-                {
-                    var lastReceivedAt = cursorReceivedAt.Value;
-                    var lastId = cursorId!;
-
-                    query = query.Where(x =>
-                        x.ReceivedAtUtc > lastReceivedAt
-                        || (x.ReceivedAtUtc == lastReceivedAt
-                            && string.Compare(x.Id, lastId) > 0));
-                }
-
-                var messages = await query
-                    .OrderBy(x => x.ReceivedAtUtc)
-                    .ThenBy(x => x.Id)
-                    .Take(BatchSize)
-                    .ToListAsync(cancellationToken);
-
-                if (messages.Count == 0)
-                {
-                    break;
-                }
-
-                // Запоминаем последнюю запись страницы.
-                cursorReceivedAt = messages[^1].ReceivedAtUtc;
-                cursorId = messages[^1].Id;
-
-                scannedCount += messages.Count;
-
-                foreach (var message in messages)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    message.Attempts++;
-
-                    try
-                    {
-                        var result = await eventProcessor.ProcessAsync(
-                            message,
-                            cancellationToken);
-
-                        if (result.Processed)
-                        {
-                            message.Status = InboxStatuses.Processed;
-
-                            message.ProcessedAtUtc =
-                                timeProvider.GetUtcNow().UtcDateTime;
-
-                            message.LastError = null;
-
-                            processedCount++;
-                            madeProgress = true;
-                        }
-                        else if (result.Quarantined)
-                        {
-                            message.Status = InboxStatuses.Quarantined;
-                            message.LastError = result.Reason;
-
-                            madeProgress = true;
-                        }
-                        else
-                        {
-                            // Pending означает, что событие пока нельзя
-                            // обработать из-за отсутствующей зависимости.
-                            message.LastError = result.Reason;
-
-                            if (message.Attempts >= MaxAttempts)
-                            {
-                                logger.LogWarning(
-                                    "Event {EventId} remains pending after {Attempts} attempts: {Reason}",
-                                    message.Id,
-                                    message.Attempts,
-                                    result.Reason);
-                            }
-                        }
-
-                        await db.SaveChangesAsync(cancellationToken);
-                    }
-                    catch (OperationCanceledException)
-                        when (cancellationToken.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (Exception exception)
-                    {
-                        logger.LogError(
-                            exception,
-                            "Failed to process Inbox event {EventId}",
-                            message.Id);
-
-                        message.LastError = exception.Message;
-
-                        await db.SaveChangesAsync(cancellationToken);
-                    }
-                }
+                messages.Add(oldestMessages[i]);
             }
 
-            // Если во время прохода обработались события или часть
-            // сообщений была отправлена в Quarantine, повторяем проход.
-            // Это позволяет обработать события, которые раньше ждали
-            // зависимости из более поздней части очереди.
+            if (i < newestMessages.Count
+                && messages.Count < BatchSize
+                && selectedIds.Add(newestMessages[i].Id))
+            {
+                messages.Add(newestMessages[i]);
+            }
         }
-        while (madeProgress && scannedCount < MaxScannedPerCall);
+
+        var processedCount = 0;
+
+        foreach (var message in messages)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            message.Attempts++;
+
+            try
+            {
+                var result = await eventProcessor.ProcessAsync(
+                    message,
+                    cancellationToken);
+
+                if (result.Processed)
+                {
+                    message.Status = InboxStatuses.Processed;
+                    message.ProcessedAtUtc =
+                        timeProvider.GetUtcNow().UtcDateTime;
+                    message.NextAttemptAtUtc = DateTime.MaxValue;
+                    message.LastError = null;
+
+                    processedCount++;
+
+                    // Успешная обработка зависимости может разблокировать
+                    // другие сообщения этого же турнира.
+                    await WakeTournamentMessagesAsync(
+                        message.TournamentId,
+                        message.Id,
+                        cancellationToken);
+                }
+                else if (result.Quarantined)
+                {
+                    message.Status = InboxStatuses.Quarantined;
+                    message.LastError = result.Reason;
+                    message.NextAttemptAtUtc = DateTime.MaxValue;
+                }
+                else
+                {
+                    // Ожидаемая зависимость пока отсутствует.
+                    // Не отправляем событие в Quarantine из-за числа попыток.
+                    message.LastError = result.Reason;
+                    message.NextAttemptAtUtc =
+                        CalculateNextAttempt(message.Attempts);
+                }
+
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (OperationCanceledException)
+                when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                logger.LogError(
+                    exception,
+                    "Failed to process Inbox event {EventId}",
+                    message.Id);
+
+                message.LastError = exception.Message;
+                message.NextAttemptAtUtc =
+                    CalculateNextAttempt(message.Attempts);
+
+                await db.SaveChangesAsync(cancellationToken);
+            }
+        }
 
         return processedCount;
+    }
+
+    private async Task WakeTournamentMessagesAsync(
+        string tournamentId,
+        string processedMessageId,
+        CancellationToken cancellationToken)
+    {
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+
+        await db.InboxMessages
+            .Where(x =>
+                x.TournamentId == tournamentId
+                && x.Status == InboxStatuses.Pending
+                && x.Id != processedMessageId
+                && x.NextAttemptAtUtc > now)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(
+                    x => x.NextAttemptAtUtc,
+                    now),
+                cancellationToken);
+    }
+
+    private DateTime CalculateNextAttempt(int attempts)
+    {
+        var exponent = Math.Clamp(attempts - 1, 0, 10);
+
+        var delayMilliseconds =
+            InitialRetryDelay.TotalMilliseconds
+            * Math.Pow(2, exponent);
+
+        var delay = TimeSpan.FromMilliseconds(
+            Math.Min(
+                delayMilliseconds,
+                MaximumRetryDelay.TotalMilliseconds));
+
+        return timeProvider.GetUtcNow().UtcDateTime.Add(delay);
     }
 }
