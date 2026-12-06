@@ -1,10 +1,13 @@
 """Exercise Tournament, Scores, Simulator and, in full mode, Results over their real APIs."""
 import argparse
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
+import socket
 import ssl
 import subprocess
+import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -149,12 +152,41 @@ class Stand:
         assert code == 200, (code, body)
         return body["cache"]["hits"]
 
-    def next_snapshot(self, stream, version=-1):
-        while line := stream.readline():
-            if line.startswith(b"data: "):
-                snapshot = json.loads(line[6:])
-                if snapshot["version"] > version:
-                    return snapshot
+    @staticmethod
+    def next_snapshot(stream, version=-1, *, predicate=None, timeout=25):
+        expired = threading.Event()
+        # A socket read timeout restarts when bytes arrive. Interrupt the read at a
+        # fixed deadline even if HTTP chunks and SSE heartbeats keep coming.
+        connection = stream.fp.raw._sock
+
+        def interrupt():
+            expired.set()
+            try:
+                connection.shutdown(socket.SHUT_RD)
+            except OSError:
+                pass
+
+        watchdog = threading.Timer(timeout, interrupt)
+        watchdog.daemon = True
+        watchdog.start()
+        try:
+            while not expired.is_set() and (line := stream.readline()):
+                if line.startswith(b"data: "):
+                    snapshot = json.loads(line[6:])
+                    if snapshot["version"] > version and (predicate is None or predicate(snapshot)):
+                        if not expired.is_set():
+                            return snapshot
+                        break
+        except (OSError, EOFError, HTTPException) as error:
+            if not expired.is_set():
+                raise
+            raise AssertionError(f"SSE snapshot not received within {timeout}s (after version {version})") from error
+        finally:
+            watchdog.cancel()
+            watchdog.join()
+
+        if expired.is_set():
+            raise AssertionError(f"SSE snapshot not received within {timeout}s (after version {version})")
         raise AssertionError("The scoreboard SSE stream closed before an updated snapshot")
 
     def game(self, number, edge):
@@ -164,9 +196,8 @@ class Stand:
         attempt = wait("Saga success", lambda: self.phase(game, "Succeeded"))
         with self.open(edge, self.score_route(edge) + "/stream", timeout=25) as stream:
             assert stream.status == 200 and "text/event-stream" in stream.headers["Content-Type"]
-            before = self.next_snapshot(stream)
-            while before["games"][number - 1]["status"] == "Configured":
-                before = self.next_snapshot(stream, before["version"])
+            before = self.next_snapshot(stream, predicate=lambda snapshot:
+                                        snapshot["games"][number - 1]["status"] == "Running")
             assert before["games"][number - 1]["status"] == "Running"
             for row in before["games"][number - 1]["rows"]:
                 assert len(row["tasks"]) == 2 and row["score"] == 0
@@ -258,8 +289,11 @@ def verify_results_in_browser(stand, *, complete):
             if not complete:
                 assert failed_once
                 assert sum(url.endswith(game_route) for url in official_requests) == 2, official_requests
-                assert sum(url.endswith("/standings") for url in official_requests) == 1, official_requests
-                print("PASS: Results recovered from a 503 without rereading the successful standings", flush=True)
+                # Initial Results read and a concurrent Scores finalization may legitimately
+                # require two reads. The game retry must not start a standings polling loop.
+                count = sum(url.endswith("/standings") for url in official_requests)
+                assert 1 <= count <= 2, official_requests
+                print("PASS: Results recovered from a 503 on an official game", flush=True)
 
             first = live.get_by_role("table", name="g1", exact=True)
             upheld = first.locator('[data-score-status="AppealUpheld"]')
@@ -289,6 +323,82 @@ def verify_results_in_browser(stand, *, complete):
     else:
         print("PASS: browser shows the intermediate standings without a winner", flush=True)
 
+
+
+def verify_official_when_scores_is_late(stand, *, offline):
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as playwright:
+        executable = os.environ.get("STAND_BROWSER_EXECUTABLE")
+        browser = (playwright.chromium.launch(executable_path=executable)
+                   if executable else playwright.chromium.launch(channel="chromium"))
+        try:
+            page = browser.new_page()
+            score_route = stand.score_route("frontend")
+            page.route(lambda url: url.endswith(score_route + "/stream"),
+                       lambda route: route.fulfill(status=503))
+            expected = "200" if offline else "100"
+            official_path = f"/results-api/api{stand.path}"
+            reads = []
+            page.on("request", lambda request: reads.append(request.url)
+                    if official_path in request.url else None)
+            attempts = 0
+
+            if offline:
+                page.route(lambda url: url.endswith(score_route), lambda route: route.fulfill(status=503))
+            else:
+                status, snapshot = stand.call("scores", stand.board)
+                assert status == 200
+                snapshot["games"][0]["status"] = "Scored"
+                page.route(lambda url: url.endswith(score_route),
+                           lambda route: route.fulfill(json=snapshot))
+                status, tournament = stand.call("tournament", stand.path)
+                assert status == 200
+                tournament["games"][0]["status"] = "Running"
+                page.route(lambda url: url.endswith(stand.path),
+                           lambda route: route.fulfill(json=tournament))
+                game_route = official_path + "/games/g1/results"
+
+                def game_pending(route):
+                    nonlocal attempts
+                    attempts += 1
+                    if attempts == 1:
+                        route.fulfill(status=409)
+                    else:
+                        route.continue_()
+
+                def summary_pending(route):
+                    if attempts < 2:
+                        route.fulfill(json={"status": "Active", "standings": []})
+                    else:
+                        route.continue_()
+
+                page.route(lambda url: url.endswith(game_route), game_pending)
+                page.route(lambda url: url.endswith(official_path + "/standings"), summary_pending)
+
+            page.goto(stand.urls["frontend"] + "/")
+            picker = page.locator("#tournament-select")
+            expect(picker.locator(f'option[value="{stand.label}"]')).to_have_count(1, timeout=15000)
+            picker.select_option(stand.label)
+            section = page.get_by_role("region", name="Баллы и результаты")
+            official = section.get_by_role("heading", name="Официальные результаты").locator("..")
+            final = official.get_by_role("table", name="Турнирный зачёт")
+            expect(final.get_by_role("row").nth(1).locator("td")).to_have_text(
+                ["1", "Team a", expected, "Да" if offline else ""], timeout=20000)
+            for game in ("g1", "g2") if offline else ("g1",):
+                table = official.get_by_role("table", name=game, exact=True)
+                expect(table.get_by_role("row").nth(1).locator("td")).to_have_text(["1", "Team a", "7", "100"])
+            if offline:
+                expect(page.locator(".scoreboard-connection")).to_have_text("Данные временно недоступны")
+                observed = len(reads)
+                page.wait_for_timeout(5500)
+                assert observed == len(reads), reads
+                print("PASS: Results shows the completed tournament with Scores offline and stops polling", flush=True)
+            else:
+                assert attempts == 2, reads
+                print("PASS: Results catches up after 409 while Scores stays Scored", flush=True)
+        finally:
+            browser.close()
 
 def main(args, *, restart=None):
     stand = Stand(plain=args.plain)
@@ -332,6 +442,7 @@ def main(args, *, restart=None):
     assert not any(row["isWinner"] for row in intermediate["standings"])
     if args.browser:
         verify_results_in_browser(stand, complete=False)
+        verify_official_when_scores_is_late(stand, offline=False)
     stand.game(2, edge)
     wait("GameFinalized reaches Tournament for second game", lambda: stand.game_finalized(2))
     wait("WinnerDetermined reaches Tournament", lambda: stand.state()["status"] == "Completed")
@@ -362,6 +473,7 @@ def main(args, *, restart=None):
         print("PASS: both games and final table preserved after restart", flush=True)
     if args.browser:
         verify_results_in_browser(stand, complete=True)
+        verify_official_when_scores_is_late(stand, offline=True)
         from sse_capacity import verify_sse_capacity
         verify_sse_capacity()
     print("PASS: official game results, next game, final standings and winner", flush=True)

@@ -117,7 +117,9 @@ function selectTournament() {
     let pollFailures = 0;
     let pollHealthy = false;
 
-    let target;
+    let board;
+    let tournament;
+    let scoresUnavailable = true;
     let standings;
     let standingsKey;
     const gameResults = new Map();
@@ -126,6 +128,9 @@ function selectTournament() {
     let officialFailures = 0;
 
     function setMode(mode) {
+        const previouslyUnavailable = scoresUnavailable;
+        scoresUnavailable = mode === 'unavailable';
+        if (!previouslyUnavailable && scoresUnavailable) refreshOfficial();
         if (connection.dataset.mode === mode) return;
         connection.dataset.mode = mode;
         connection.textContent = connectionLabels[mode];
@@ -134,6 +139,7 @@ function selectTournament() {
     function draw(snapshot) {
         if (signal.aborted || snapshot.version <= latest) return;
         latest = snapshot.version;
+        board = snapshot;
         names = new Map(snapshot.teams.map(team => [team.id, team.name]));
         heading(live, 'Онлайн-таблица');
         if (snapshot.games.every(game => game.status === 'Configured')) paragraph(live, 'Игры ещё не начались.');
@@ -148,13 +154,47 @@ function selectTournament() {
             table(live, game.gameId, labels, rows);
         }
 
-        const games = snapshot.games.filter(game => game.status === 'Finalized').map(game => game.gameId);
-        const key = JSON.stringify([games, snapshot.complete]);
-        if (target?.key !== key) {
-            target = { key, games, complete: snapshot.complete };
-            officialFailures = 0;
-            refreshOfficial();
+        refreshOfficialAfterChange();
+    }
+
+    function officialState() {
+        const scoresGames = board?.games ?? [];
+        const tournamentGames = tournament?.games ?? [];
+        const completed = standings?.status === 'Completed';
+        const confirmed = new Set(gameResults.keys());
+        const eligible = new Set(confirmed);
+        const all = new Set();
+
+        for (const game of scoresGames) {
+            all.add(game.gameId);
+            if (game.status === 'Finalized') confirmed.add(game.gameId);
+            if (game.status === 'Scored' || game.status === 'Finalized') eligible.add(game.gameId);
         }
+
+        for (const game of tournamentGames) {
+            all.add(game.id);
+            if (game.status === 'Completed') confirmed.add(game.id);
+            if (game.status === 'Completed' || (scoresUnavailable && game.status === 'Running')) eligible.add(game.id);
+        }
+
+        const complete = board?.complete === true || tournament?.status === 'Completed';
+        return {
+            key: JSON.stringify([[...confirmed].sort(), complete]),
+            complete,
+            games: [...(completed ? all : eligible)],
+            queryTournament: scoresUnavailable &&
+                (!tournament || (!completed && tournament.status === 'Running'))
+        };
+    }
+
+    let officialTarget;
+    function refreshOfficialAfterChange() {
+        const { key, games } = officialState();
+        const target = JSON.stringify([key, games]);
+        if (target === officialTarget) return;
+        officialTarget = target;
+        officialFailures = 0;
+        refreshOfficial();
     }
 
     function drawOfficial(unavailable = false) {
@@ -166,7 +206,7 @@ function selectTournament() {
         } else if (!unavailable) {
             paragraph(official, 'Официальный зачёт ещё формируется.');
         }
-        for (const game of target.games) {
+        for (const game of officialState().games) {
             const value = gameResults.get(game);
             if (!value) continue;
             table(official, game, ['Место', 'Команда', 'Баллы', 'Очки'],
@@ -177,20 +217,22 @@ function selectTournament() {
 
     function refreshOfficial() {
         clearTimeout(officialTimer);
-        if (!target || signal.aborted || officialLoading) return;
+        if (signal.aborted || officialLoading) return;
 
-        const requested = target;
+        const requested = officialState();
         const missing = requested.games.filter(game => !gameResults.has(game));
-        const loadStandings = standingsKey !== requested.key;
-        if (!loadStandings && !missing.length) return;
+        const loadStandings = standings?.status !== 'Completed' &&
+            (standingsKey !== requested.key || requested.queryTournament);
+        if (!loadStandings && !missing.length && !requested.queryTournament) return;
 
         officialLoading = true;
         void loadOfficial(requested, loadStandings, missing);
     }
 
     async function loadOfficial(requested, loadStandings, missing) {
-        const [summary, ...games] = await Promise.allSettled([
+        const [summary, metadata, ...games] = await Promise.allSettled([
             loadStandings ? json(results + '/standings', signal) : standings,
+            requested.queryTournament ? json('/tournaments/' + id, signal) : tournament,
             ...missing.map(game => json(results + '/games/' + encodeURIComponent(game) + '/results', signal))
         ]);
         officialLoading = false;
@@ -198,17 +240,23 @@ function selectTournament() {
 
         if (loadStandings && summary.status === 'fulfilled') {
             if (summary.value) standings = summary.value;
-            if (requested.complete ? summary.value?.status === 'Completed' : summary.value || !requested.games.length) {
-                standingsKey = requested.key;
-            }
+            if (!requested.complete || summary.value?.status === 'Completed') standingsKey = requested.key;
+        }
+        if (metadata.status === 'fulfilled' && metadata.value) {
+            tournament = metadata.value;
+            if (!board) names = new Map(tournament.teams.map(team => [team.id, team.name]));
         }
         games.forEach((result, index) => {
             if (result.status === 'fulfilled' && result.value) gameResults.set(missing[index], result.value);
         });
         drawOfficial(summary.status === 'rejected' || games.some(result => result.status === 'rejected'));
-        if (target.key !== requested.key) {
+
+        const current = officialState();
+        const newGames = current.games.some(game => !requested.games.includes(game));
+        if (newGames || (current.key !== requested.key && standings?.status !== 'Completed')) {
             refreshOfficial();
-        } else if (standingsKey !== requested.key || requested.games.some(game => !gameResults.has(game))) {
+        } else if ((standings?.status !== 'Completed' && standingsKey !== current.key) ||
+                   current.games.some(game => !gameResults.has(game)) || current.queryTournament) {
             officialTimer = setTimeout(refreshOfficial, backoff(4000, 30000, officialFailures++));
         } else {
             officialFailures = 0;
@@ -231,10 +279,10 @@ function selectTournament() {
             const snapshot = await json(scores + '/scoreboard', controller.signal);
             if (signal.aborted || controller.signal.aborted || streamReady) return;
             if (!snapshot) throw new Error('Public scoreboard unavailable');
-            draw(snapshot);
             pollFailures = 0;
             pollHealthy = true;
             setMode('polling');
+            draw(snapshot);
         } catch {
             if (!signal.aborted && !controller.signal.aborted && !streamReady) {
                 pollFailures++;
@@ -297,6 +345,7 @@ function selectTournament() {
     paragraph(live, 'Ожидаем данные от Scores.');
     heading(official, 'Официальные результаты');
     setMode('unavailable');
+    refreshOfficial();
     connect();
     void poll();
     cleanup = () => {

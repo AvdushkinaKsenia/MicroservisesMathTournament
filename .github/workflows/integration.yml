@@ -41,6 +41,7 @@ jobs:
         run: |
           dotnet run --project tests/Contracts.Checks --no-build
           dotnet test tests/Tournament.UnitTests --no-build
+          python3 -B tests/Integration/test_sse_deadline.py
           python3 -B tests/tournament_http.py
           python3 -B tests/tournament_saga.py
           python3 -B tests/tournament_results.py

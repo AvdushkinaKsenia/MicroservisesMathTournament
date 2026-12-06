@@ -88,9 +88,8 @@ def verify_sse_capacity():
             expect(status).to_have_text("Периодическое обновление")
         expect(live.locator('[data-score-status="AppealUpheld"]')).to_have_count(1)
         for stream, initial in holders:
-            snapshot = stand.next_snapshot(stream, initial)
-            while snapshot["games"][0]["rows"][0]["score"] != 7:
-                snapshot = stand.next_snapshot(stream, snapshot["version"])
+            stand.next_snapshot(stream, initial, predicate=lambda snapshot:
+                                snapshot["games"][0]["rows"][0]["score"] == 7)
 
         # Keep one fallback viewer so it has exclusive access to the released slot.
         recovered, status, log = extra[0]
