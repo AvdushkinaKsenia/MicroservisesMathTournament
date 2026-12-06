@@ -220,6 +220,22 @@ def verify_results_in_browser(stand, *, complete):
                    if executable else playwright.chromium.launch(channel="chromium"))
         try:
             page = browser.new_page()
+            official_requests = []
+            page.on("request", lambda request: official_requests.append(request.url)
+                    if f"/results-api/api{stand.path}/" in request.url else None)
+            if not complete:
+                failed_once = False
+
+                def fail_first_game(route):
+                    nonlocal failed_once
+                    if failed_once:
+                        route.continue_()
+                    else:
+                        failed_once = True
+                        route.fulfill(status=503, body="Results temporarily unavailable")
+
+                game_route = f"/results-api/api{stand.path}/games/g1/results"
+                page.route(lambda url: url.endswith(game_route), fail_first_game)
             page.goto(stand.urls["frontend"] + "/")
             picker = page.locator("#tournament-select")
             expect(picker.locator(f'option[value="{stand.label}"]')).to_have_count(1, timeout=15000)
@@ -236,8 +252,14 @@ def verify_results_in_browser(stand, *, complete):
             games = ["g1", "g2"] if complete else ["g1"]
             for game in games:
                 table = official.get_by_role("table", name=game, exact=True)
-                expect(table.get_by_role("row").nth(1).locator("td")).to_have_text(["1", "Team a", "7", "100"])
+                expect(table.get_by_role("row").nth(1).locator("td")).to_have_text(["1", "Team a", "7", "100"], timeout=15000)
                 expect(table.get_by_role("row").nth(2).locator("td")).to_have_text(["2", "Team b", "2", "98"])
+
+            if not complete:
+                assert failed_once
+                assert sum(url.endswith(game_route) for url in official_requests) == 2, official_requests
+                assert sum(url.endswith("/standings") for url in official_requests) == 1, official_requests
+                print("PASS: Results recovered from a 503 without rereading the successful standings", flush=True)
 
             first = live.get_by_role("table", name="g1", exact=True)
             upheld = first.locator('[data-score-status="AppealUpheld"]')
@@ -253,6 +275,13 @@ def verify_results_in_browser(stand, *, complete):
                 second = live.get_by_role("table", name="g2", exact=True)
                 expect(second.locator('[data-score-status="Correct"]')).to_have_css("background-color", "rgb(255, 240, 166)")
                 expect(second.locator('[data-score-status="Incorrect"]')).to_have_css("background-color", "rgb(249, 209, 207)")
+                assert sum(url.endswith("/standings") for url in official_requests) == 1, official_requests
+                for game in games:
+                    assert sum(url.endswith(f"/games/{game}/results") for url in official_requests) == 1
+                observed = len(official_requests)
+                page.wait_for_timeout(5500)
+                assert len(official_requests) == observed, official_requests
+                print("PASS: one official standings GET and one GET per game; no repeat for 5.5s", flush=True)
         finally:
             browser.close()
     if complete:
@@ -333,6 +362,8 @@ def main(args, *, restart=None):
         print("PASS: both games and final table preserved after restart", flush=True)
     if args.browser:
         verify_results_in_browser(stand, complete=True)
+        from sse_capacity import verify_sse_capacity
+        verify_sse_capacity()
     print("PASS: official game results, next game, final standings and winner", flush=True)
 
 

@@ -6,9 +6,12 @@ section.hidden = true;
 section.setAttribute('aria-label', 'Баллы и результаты');
 footer.before(section);
 
+const connection = document.createElement('p');
+connection.className = 'scoreboard-connection';
+connection.setAttribute('role', 'status');
 const live = document.createElement('div');
 const official = document.createElement('div');
-section.append(live, official);
+section.append(connection, live, official);
 let selected = '';
 let cleanup = () => {};
 
@@ -68,10 +71,25 @@ function table(parent, title, labels, rows) {
 }
 
 async function json(url, signal) {
-    const response = await fetch(url, { signal, credentials: 'omit' });
+    const response = await fetch(url, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+        credentials: 'omit',
+        cache: 'no-store'
+    });
     if (response.status === 404 || response.status === 409) return null;
     if (!response.ok) throw new Error('Public API unavailable');
     return await response.json();
+}
+
+const connectionLabels = {
+    live: 'Прямой эфир',
+    polling: 'Периодическое обновление',
+    unavailable: 'Данные временно недоступны'
+};
+
+function backoff(base, maximum, failures) {
+    const ceiling = Math.min(maximum, base * 2 ** Math.min(failures, 6));
+    return ceiling * (0.65 + Math.random() * 0.35);
 }
 
 function selectTournament() {
@@ -84,20 +102,38 @@ function selectTournament() {
     const id = encodeURIComponent(selected);
     const scores = '/scores-api/tournaments/' + id;
     const results = '/results-api/api/tournaments/' + id;
-    const abort = new AbortController();
-    let stream;
-    let retry;
-    let refresh;
+    const session = new AbortController();
+    const signal = session.signal;
     let latest = -1;
-    let gameIds = [];
     let names = new Map();
 
+    let stream;
+    let streamReady = false;
+    let streamTimer;
+    let streamFailures = 0;
+    let pollTimer;
+    let pollRequest;
+    let pollFailures = 0;
+    let pollHealthy = false;
+
+    let target;
+    let standings;
+    let standingsKey;
+    const gameResults = new Map();
+    let officialTimer;
+    let officialLoading = false;
+    let officialFailures = 0;
+
+    function setMode(mode) {
+        if (connection.dataset.mode === mode) return;
+        connection.dataset.mode = mode;
+        connection.textContent = connectionLabels[mode];
+    }
+
     function draw(snapshot) {
-        if (abort.signal.aborted || snapshot.version < latest) return;
+        if (signal.aborted || snapshot.version <= latest) return;
         latest = snapshot.version;
         names = new Map(snapshot.teams.map(team => [team.id, team.name]));
-        gameIds = snapshot.games.filter(game => game.status === 'Finalized' || game.status === 'Scored')
-            .map(game => game.gameId);
         heading(live, 'Онлайн-таблица');
         if (snapshot.games.every(game => game.status === 'Configured')) paragraph(live, 'Игры ещё не начались.');
         for (const game of snapshot.games) {
@@ -110,72 +146,173 @@ function selectTournament() {
             });
             table(live, game.gameId, labels, rows);
         }
+
+        const games = snapshot.games.filter(game => game.status === 'Finalized').map(game => game.gameId);
+        const key = JSON.stringify([games, snapshot.complete]);
+        if (target?.key !== key) {
+            target = { key, games, complete: snapshot.complete };
+            officialFailures = 0;
+            refreshOfficial();
+        }
     }
 
-    async function updateOfficial() {
+    function drawOfficial(unavailable = false) {
+        heading(official, 'Официальные результаты');
+        if (standings?.standings.length) {
+            table(official, 'Турнирный зачёт', ['Место', 'Команда', 'Очки', 'Победитель'],
+                standings.standings.map(row => [row.place, names.get(row.teamId) ?? row.teamId,
+                    row.totalPoints, standings.status === 'Completed' && row.isWinner ? 'Да' : '']));
+        } else if (!unavailable) {
+            paragraph(official, 'Официальный зачёт ещё формируется.');
+        }
+        for (const game of target.games) {
+            const value = gameResults.get(game);
+            if (!value) continue;
+            table(official, game, ['Место', 'Команда', 'Баллы', 'Очки'],
+                value.results.map(row => [row.place, names.get(row.teamId) ?? row.teamId, row.score, row.points]));
+        }
+        if (unavailable) paragraph(official, 'Сервис результатов временно недоступен.');
+    }
+
+    function refreshOfficial() {
+        clearTimeout(officialTimer);
+        if (!target || signal.aborted || officialLoading) return;
+
+        const requested = target;
+        const missing = requested.games.filter(game => !gameResults.has(game));
+        const loadStandings = standingsKey !== requested.key;
+        if (!loadStandings && !missing.length) return;
+
+        officialLoading = true;
+        void loadOfficial(requested, loadStandings, missing);
+    }
+
+    async function loadOfficial(requested, loadStandings, missing) {
+        const [summary, ...games] = await Promise.allSettled([
+            loadStandings ? json(results + '/standings', signal) : standings,
+            ...missing.map(game => json(results + '/games/' + encodeURIComponent(game) + '/results', signal))
+        ]);
+        officialLoading = false;
+        if (signal.aborted) return;
+
+        if (loadStandings && summary.status === 'fulfilled') {
+            if (summary.value) standings = summary.value;
+            if (requested.complete ? summary.value?.status === 'Completed' : summary.value || !requested.games.length) {
+                standingsKey = requested.key;
+            }
+        }
+        games.forEach((result, index) => {
+            if (result.status === 'fulfilled' && result.value) gameResults.set(missing[index], result.value);
+        });
+        drawOfficial(summary.status === 'rejected' || games.some(result => result.status === 'rejected'));
+        if (target.key !== requested.key) {
+            refreshOfficial();
+        } else if (standingsKey !== requested.key || requested.games.some(game => !gameResults.has(game))) {
+            officialTimer = setTimeout(refreshOfficial, backoff(4000, 30000, officialFailures++));
+        } else {
+            officialFailures = 0;
+        }
+    }
+
+    function schedulePoll() {
+        if (signal.aborted || streamReady || pollRequest || pollTimer !== undefined) return;
+        pollTimer = setTimeout(() => {
+            pollTimer = undefined;
+            void poll();
+        }, backoff(5000, 20000, pollFailures));
+    }
+
+    async function poll() {
+        if (signal.aborted || streamReady || pollRequest) return;
+        const controller = new AbortController();
+        pollRequest = controller;
         try {
-            const standings = await json(results + '/standings', abort.signal);
-            const games = await Promise.all(gameIds.map(async game => [
-                game, await json(results + '/games/' + encodeURIComponent(game) + '/results', abort.signal)
-            ]));
-            if (abort.signal.aborted) return;
-            heading(official, 'Официальные результаты');
-            if (standings?.standings.length) {
-                table(official, 'Турнирный зачёт', ['Место', 'Команда', 'Очки', 'Победитель'],
-                    standings.standings.map(row => [row.place, names.get(row.teamId) ?? row.teamId,
-                        row.totalPoints, standings.status === 'Completed' && row.isWinner ? 'Да' : '']));
-            } else {
-                paragraph(official, 'Официальный зачёт ещё формируется.');
-            }
-            for (const [game, value] of games) {
-                if (value) table(official, game, ['Место', 'Команда', 'Баллы', 'Очки'],
-                    value.results.map(row => [row.place, names.get(row.teamId) ?? row.teamId, row.score, row.points]));
-            }
+            const snapshot = await json(scores + '/scoreboard', controller.signal);
+            if (signal.aborted || controller.signal.aborted || streamReady) return;
+            if (!snapshot) throw new Error('Public scoreboard unavailable');
+            draw(snapshot);
+            pollFailures = 0;
+            pollHealthy = true;
+            setMode('polling');
         } catch {
-            if (!abort.signal.aborted) {
-                heading(official, 'Официальные результаты');
-                paragraph(official, 'Сервис результатов временно недоступен.');
+            if (!signal.aborted && !controller.signal.aborted && !streamReady) {
+                pollFailures++;
+                pollHealthy = false;
+                setMode('unavailable');
             }
         } finally {
-            if (!abort.signal.aborted) refresh = setTimeout(updateOfficial, 4000);
+            pollRequest = undefined;
+            schedulePoll();
         }
     }
 
-    async function connect() {
-        try {
-            const current = await json(scores + '/scoreboard', abort.signal);
-            if (abort.signal.aborted) return;
-            if (!current) {
-                retry = setTimeout(connect, 4000);
+    function stopPolling() {
+        clearTimeout(pollTimer);
+        pollTimer = undefined;
+        pollRequest?.abort();
+    }
+
+    function connect() {
+        if (signal.aborted || stream) return;
+        const source = new EventSource(scores + '/scoreboard/stream');
+        stream = source;
+
+        function disconnect() {
+            if (signal.aborted || stream !== source) return;
+            source.close();
+            stream = undefined;
+            const wasLive = streamReady;
+            streamReady = false;
+            clearTimeout(streamTimer);
+            setMode(wasLive || pollHealthy ? 'polling' : 'unavailable');
+            schedulePoll();
+            streamTimer = setTimeout(connect, backoff(5000, 20000, streamFailures++));
+        }
+
+        // Own the retry schedule. EventSource errors do not expose an HTTP status.
+        source.onerror = disconnect;
+        streamTimer = setTimeout(disconnect, 10000);
+        source.onmessage = event => {
+            if (signal.aborted || stream !== source) return;
+            let snapshot;
+            try {
+                snapshot = JSON.parse(event.data);
+            } catch {
+                disconnect();
                 return;
             }
-            draw(current);
-            stream = new EventSource(scores + '/scoreboard/stream');
-            stream.onmessage = event => draw(JSON.parse(event.data));
-            stream.onerror = () => {
-                if (stream.readyState === EventSource.CLOSED && !abort.signal.aborted) {
-                    retry = setTimeout(connect, 4000);
-                }
-            };
-        } catch {
-            if (!abort.signal.aborted) retry = setTimeout(connect, 4000);
-        }
+            const recovered = !streamReady;
+            streamReady = true;
+            streamFailures = 0;
+            clearTimeout(streamTimer);
+            stopPolling();
+            setMode('live');
+            draw(snapshot);
+            if (recovered && officialFailures) refreshOfficial();
+        };
     }
 
     heading(live, 'Онлайн-таблица');
     paragraph(live, 'Ожидаем данные от Scores.');
     heading(official, 'Официальные результаты');
-    void connect();
-    void updateOfficial();
+    setMode('unavailable');
+    connect();
+    void poll();
     cleanup = () => {
-        abort.abort();
+        session.abort();
         stream?.close();
-        clearTimeout(retry);
-        clearTimeout(refresh);
+        stopPolling();
+        clearTimeout(streamTimer);
+        clearTimeout(officialTimer);
     };
 }
 selector.addEventListener('change', selectTournament);
 // Tournament populates the picker asynchronously and can restore its selection.
 new MutationObserver(selectTournament).observe(selector, { childList: true });
-window.addEventListener('pagehide', () => cleanup());
+window.addEventListener('pagehide', () => {
+    cleanup();
+    selected = '';
+    section.hidden = true;
+});
+window.addEventListener('pageshow', selectTournament);
 selectTournament();

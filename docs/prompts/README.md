@@ -33,7 +33,14 @@
 
 - [Общая инфраструктура, Compose, CAP, frontend и CI](integration/01-shared-infrastructure-compose-cap-and-frontend.md)
 - [Финальное сквозное тестирование](integration/02-final-end-to-end-test.md)
+- [SSE при исчерпании подписок, оптимизация запросов итогов и повторная интеграция](integration/03-sse-capacity-and-review-followup.md) — PR №10, после ревью.
 
 ## Документация
 
 - [Редактирование handoff-промптов Scores и Results](documentation/01-edit-handoff-scores-and-results-prompts.md)
+
+## Материалы для разбора проекта
+
+- [Границы сервисов и владение данными](../ARCHITECTURE.md#2-границы-и-зависимости) — общая архитектура.
+- [Инварианты финализации игры и турнира](results/01-results-initial-prompt.md#контракты-и-порядок-реализации) — Results, PR №9, исходные требования.
+- [Сценарии отказов и восстановления](integration/02-final-end-to-end-test.md) — интеграция, PR №10, сквозная проверка.
