@@ -22,6 +22,8 @@
 - [Доработки Scores после ревью — короткая версия](scores/02-scores-review-fixes-short.md)
 - [Доработки Scores и Simulator после ревью — подробная версия](scores/03-scores-review-fixes-detailed.md)
 - [Апелляции, выбор жюри, повторная доставка и порядок событий в Simulator](scores/04-simulator-appeals-jury-and-redelivery.md)
+- [Исходное задание из PR №8](https://github.com/AvdushkinaKsenia/MicroservisesMathTournament/blob/d1384603d6a6cf4676329e096f0cf8a67c85dcb1/docs/prompts/scores/00-original-scores-brief.md) — сохранённый текст задачи на разработку Scores.
+- [История заменённых вердиктов и LSP](https://github.com/AvdushkinaKsenia/MicroservisesMathTournament/blob/d1384603d6a6cf4676329e096f0cf8a67c85dcb1/docs/prompts/scores/05-superseded-verdicts-lsp.md) — задание на исправление замечания и регрессии по восстановлению и SSE.
 
 ## Results
 

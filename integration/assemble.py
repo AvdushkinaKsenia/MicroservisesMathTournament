@@ -5,7 +5,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parent.parent
 REVISIONS = {
     "service/tournament": "5f684a0764fb8b18a114be67ba3bcc5dca5d1f36",
-    "service/scores": "58fcecb3398a970849cd037db0080404bec97b56",
+    "service/scores": "d1384603d6a6cf4676329e096f0cf8a67c85dcb1",
     "feature/serviceResults": "ee9010aadf10a0f1dadda149bac8545e99fc881f",
 }
 KNOWN_CONFLICTS = {".github/workflows/ci.yml", ".gitignore", "MathTournament.sln", "README.md"}
