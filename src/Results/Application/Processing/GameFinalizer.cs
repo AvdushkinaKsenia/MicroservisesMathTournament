@@ -25,7 +25,7 @@ public sealed class GameFinalizer(
 
         var game = await db.Games
             .FirstOrDefaultAsync(
-                x => x.GameId == gameId,
+                x => x.TournamentId == tournamentId && x.GameId == gameId,
                 cancellationToken);
 
         if (game is null || game.Finalized)
@@ -40,12 +40,6 @@ public sealed class GameFinalizer(
         {
             await transaction.RollbackAsync(cancellationToken);
             return;
-        }
-
-        if (game.TournamentId != tournamentId)
-        {
-            throw new InvalidOperationException(
-                "Game belongs to another tournament.");
         }
 
         if (string.IsNullOrWhiteSpace(game.ScoresSnapshotJson))

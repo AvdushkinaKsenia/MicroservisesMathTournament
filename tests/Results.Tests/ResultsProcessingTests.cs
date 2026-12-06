@@ -3,6 +3,8 @@ using MathTournament.ResultsService.Application.Processing;
 using MathTournament.ResultsService.Infrastructure.Persistence;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Xunit;
 
 namespace Results.Tests;
@@ -34,7 +36,7 @@ public sealed class ResultsProcessingTests
         try
         {
             // Первый запуск приложения:
-            // миграции применены, снимок ScoresReady сохранён,
+            // старая схема, снимок ScoresReady сохранён,
             // но процесс завершился до вызова GameFinalizer.
             await using (var firstConnection =
                          new SqliteConnection(connectionString))
@@ -49,7 +51,8 @@ public sealed class ResultsProcessingTests
                 await using var firstDb =
                     new ResultsDbContext(firstOptions);
 
-                await firstDb.Database.MigrateAsync();
+                await firstDb.GetService<IMigrator>()
+                    .MigrateAsync("20261203172444_InitialResults");
 
                 var now = new DateTime(
                     2026, 12, 4, 10, 0, 0,
@@ -89,7 +92,7 @@ public sealed class ResultsProcessingTests
                     {
                         Id = EventId,
                         Type = "ScoresReady",
-                        Version = 1,
+                        Version = 2,
                         Producer = "scores",
                         TournamentId = TournamentId,
                         GameId = GameId,
@@ -121,6 +124,7 @@ public sealed class ResultsProcessingTests
 
                 await using var secondDb =
                     new ResultsDbContext(secondOptions);
+                await secondDb.Database.MigrateAsync();
 
                 var message = await secondDb.InboxMessages
                     .SingleAsync(x => x.Id == EventId);

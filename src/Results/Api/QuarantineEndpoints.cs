@@ -172,7 +172,7 @@ public static class QuarantineEndpoints
             {
                 var game = await db.Games
                     .FirstOrDefaultAsync(
-                        x => x.GameId == message.GameId,
+                        x => x.TournamentId == message.TournamentId && x.GameId == message.GameId,
                         cancellationToken);
 
                 if (game?.Finalized == true)

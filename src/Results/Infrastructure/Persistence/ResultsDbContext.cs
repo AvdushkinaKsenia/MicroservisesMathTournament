@@ -133,7 +133,7 @@ public sealed class ResultsDbContext(
 
         entity.ToTable("Games");
 
-        entity.HasKey(x => x.GameId);
+        entity.HasKey(x => new { x.TournamentId, x.GameId });
 
         entity.Property(x => x.GameId).HasMaxLength(200);
         entity.Property(x => x.TournamentId).HasMaxLength(200).IsRequired();
@@ -162,6 +162,7 @@ public sealed class ResultsDbContext(
 
         entity.HasIndex(x => new
         {
+            x.TournamentId,
             x.GameId,
             x.TeamId
         }).IsUnique();

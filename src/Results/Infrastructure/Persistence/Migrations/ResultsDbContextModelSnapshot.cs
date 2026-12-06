@@ -19,6 +19,10 @@ namespace MathTournament.ResultsService.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.GameProjectionEntity", b =>
                 {
+                    b.Property<string>("TournamentId")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("GameId")
                         .HasMaxLength(200)
                         .HasColumnType("TEXT");
@@ -49,15 +53,10 @@ namespace MathTournament.ResultsService.Infrastructure.Persistence.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("TEXT");
 
-                    b.Property<string>("TournamentId")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("TEXT");
-
                     b.Property<DateTime>("UpdatedAtUtc")
                         .HasColumnType("TEXT");
 
-                    b.HasKey("GameId");
+                    b.HasKey("TournamentId", "GameId");
 
                     b.HasIndex("Finalized");
 
@@ -98,10 +97,10 @@ namespace MathTournament.ResultsService.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("GameId", "TeamId")
-                        .IsUnique();
-
                     b.HasIndex("TournamentId", "Place");
+
+                    b.HasIndex("TournamentId", "GameId", "TeamId")
+                        .IsUnique();
 
                     b.ToTable("GameResults", (string)null);
                 });
