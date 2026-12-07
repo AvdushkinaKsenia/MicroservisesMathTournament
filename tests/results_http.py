@@ -1,11 +1,13 @@
 """Check game identity, winner publication and the ScoresReady size over real HTTP."""
 
+from contextlib import closing
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import secrets
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -46,21 +48,26 @@ def standings(base, tournament):
     return body
 
 
-def exercise(base, tokens):
+def exercise(base, tokens, database, restart):
     next_id = 0
 
-    def send(tournament, kind, game, data, producer="tournament", version=1):
+    def send(tournament, kind, game, data, producer="tournament", version=1, *, event_id=None, expected=202):
         nonlocal next_id
         next_id += 1
-        event = {"id": f"{next_id:032x}", "version": version, "type": kind, "producer": producer,
+        event = {"id": event_id or f"{next_id:032x}", "version": version, "type": kind, "producer": producer,
                  "tournamentId": tournament, "gameId": game, "occurredAt": NOW,
                  "correlationId": tournament, "causationId": None, "data": data}
         http = Request(base + "/internal/events", data=json.dumps(event).encode(),
                        headers={"Authorization": "Bearer " + tokens[producer],
                                 "Content-Type": "application/json"})
-        with urlopen(http, timeout=10) as response:
-            assert response.status == 202, (kind, response.status)
-            assert json.load(response)["status"] == "Pending", event
+        try:
+            response = urlopen(http, timeout=10)
+        except HTTPError as error:
+            response = error
+        with response:
+            assert response.status == expected, (kind, response.status)
+            assert json.load(response)["status"] == {202: "Pending", 200: "Duplicate", 409: "Quarantined"}[expected]
+        return event["id"]
 
     def begin(tournament, teams, games):
         send(tournament, "TournamentStartedForResults", None, {
@@ -85,6 +92,46 @@ def exercise(base, tokens):
             assert status in (404, 409), (status, body)
             time.sleep(0.2)
         raise AssertionError(f"Game results did not arrive for {tournament}/{game}")
+
+    def inbox_state(event_id, ready):
+        deadline = time.monotonic() + 15
+        with closing(sqlite3.connect(database)) as connection:
+            while time.monotonic() < deadline:
+                row = connection.execute(
+                    "SELECT Status, Attempts, NextAttemptAtUtc FROM InboxMessages WHERE Id = ?", (event_id,)
+                ).fetchone()
+                if row and ready(row):
+                    return row
+                time.sleep(0.1)
+        raise AssertionError(f"Unexpected Inbox state for {event_id}: {row}")
+
+    snapshot = {"rows": [{"teamId": "a", "score": 7}, {"teamId": "b", "score": 3}], "appliedVerdicts": ["v1", "v2"]}
+    pending = send("cup-restart", "ScoresReady", "g1", snapshot, "scores", 2)
+    scheduled = inbox_state(pending, lambda row: row[0] == "Pending" and row[1] > 0)
+    restart()
+    inbox_state(pending, lambda row: row[0] == "Pending" and row[1] >= scheduled[1] and row[2] >= scheduled[2])
+
+    begin("cup-restart", ["a", "b"], ["g1"])
+    send("cup-restart", "GameStartedForResults", "g1", {"solutionsDue": SOLUTIONS, "appealsDue": APPEALS})
+    send("cup-restart", "SolutionsClosed", "g1", SOLUTIONS)
+    send("cup-restart", "AppealsClosed", "g1", APPEALS)
+    original = wait_game("cup-restart", "g1")
+    equivalent = {"appliedVerdicts": ["v2", "v1"],
+                  "rows": [{"score": 3.0, "teamId": "b"}, {"score": 7.0, "teamId": "a"}]}
+    send("cup-restart", "ScoresReady", "g1", equivalent, "scores", 2, event_id=pending, expected=200)
+    duplicate = send("cup-restart", "ScoresReady", "g1", equivalent, "scores", 2)
+    inbox_state(duplicate, lambda row: row[0] == "Processed")
+    for conflict in ({**equivalent, "appliedVerdicts": ["v2", "v3"]},
+                     {**equivalent, "rows": [{"score": 4, "teamId": "b"}, {"score": 7, "teamId": "a"}]}):
+        send("cup-restart", "ScoresReady", "g1", conflict, "scores", 2, event_id=pending, expected=409)
+        conflict_id = send("cup-restart", "ScoresReady", "g1", conflict, "scores", 2)
+        inbox_state(conflict_id, lambda row: row[0] == "Quarantined")
+    assert wait_game("cup-restart", "g1") == original
+    with closing(sqlite3.connect(database)) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM OutboxMessages WHERE TournamentId = 'cup-restart'"
+        ).fetchone()[0] == 2
+    print("PASS: Results resumes pending Inbox after process restart and distinguishes semantic replays from conflicts.")
 
     begin("cup-a", ["a", "b"], ["g1", "g2"])
     finish("cup-a", "g1", ["a", "b"], [])
@@ -125,8 +172,18 @@ if __name__ == "__main__":
         env = os.environ | {"Results__DatabasePath": str(folder / "results.db")}
         env.update({f"Results__ProducerTokens__{producer}": token for producer, token in tokens.items()})
         with tempfile.TemporaryFile(mode="w+b") as log:
-            process = subprocess.Popen([os.environ.get("DOTNET_HOST_PATH", "dotnet"), str(dll), "--urls", base],
-                                       cwd=dll.parent, env=env, stdout=log, stderr=subprocess.STDOUT)
+            def start():
+                return subprocess.Popen([os.environ.get("DOTNET_HOST_PATH", "dotnet"), str(dll), "--urls", base],
+                                        cwd=dll.parent, env=env, stdout=log, stderr=subprocess.STDOUT)
+
+            def restart():
+                global process
+                process.kill()
+                process.wait(timeout=15)
+                process = start()
+                wait_ready(process, base)
+
+            process = start()
             try:
                 wait_ready(process, base)
                 status, openapi = get(base, "/openapi/v1.json")
@@ -137,7 +194,7 @@ if __name__ == "__main__":
                     "/ops/quarantine/{eventId}/resolve",
                     "/api/tournaments/{tournamentId}/standings",
                 } <= set(openapi["paths"])
-                exercise(base, tokens)
+                exercise(base, tokens, folder / "results.db", restart)
             except Exception:
                 log.seek(0)
                 print(log.read().decode(errors="replace")[-5000:])

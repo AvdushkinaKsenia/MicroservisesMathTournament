@@ -16,10 +16,14 @@ public sealed class ResultsProcessingTests
     private const string EventId = "scores-ready-recovery";
 
     private const string ScoresData =
-        """{"rows":[{"teamId":"team-a","score":100},{"teamId":"team-b","score":80}],"appliedVerdicts":[]}""";
+        """{"rows":[{"teamId":"team-a","score":100},{"teamId":"team-b","score":80}],"appliedVerdicts":["v1","v2"]}""";
 
-    [Fact]
-    public async Task RepeatedScoresReadyFinalizesGameAfterRestart()
+    [Theory]
+    [InlineData(ScoresData, true)]
+    [InlineData("""{ "appliedVerdicts": ["v2", "v1"], "rows": [ { "score": 80.0, "teamId": "team-b" }, { "score": 100.00, "teamId": "team-a" } ] }""", true)]
+    [InlineData("""{"rows":[{"teamId":"team-a","score":101},{"teamId":"team-b","score":80}],"appliedVerdicts":["v1","v2"]}""", false)]
+    [InlineData("""{"rows":[{"teamId":"team-a","score":100},{"teamId":"team-b","score":80}],"appliedVerdicts":["v1","v3"]}""", false)]
+    public async Task RepeatedScoresReadyFinalizesGameAfterRestart(string replay, bool equivalent)
     {
         var databasePath = Path.Combine(
             Path.GetTempPath(),
@@ -184,9 +188,17 @@ public sealed class ResultsProcessingTests
                     timeProvider,
                     gameFinalizer);
 
-                var result = await processor.ProcessAsync(
-                    message,
-                    CancellationToken.None);
+                message.PayloadJson = $$"""{"data":{{replay}}}""";
+                var result = await processor.ProcessAsync(message, CancellationToken.None);
+
+                if (!equivalent)
+                {
+                    Assert.True(result.Quarantined);
+                    Assert.Equal("Conflicting ScoresReady snapshot.", result.Reason);
+                    Assert.Empty(await secondDb.OutboxMessages.ToListAsync());
+                    message.PayloadJson = $$"""{"data":{{ScoresData}}}""";
+                    result = await processor.ProcessAsync(message, CancellationToken.None);
+                }
 
                 Assert.True(result.Processed);
                 Assert.False(result.Quarantined);

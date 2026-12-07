@@ -1,5 +1,6 @@
 
 using System.Text.Json;
+using MathTournament.ResultsService.Application.Events;
 using MathTournament.ResultsService.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -115,7 +116,7 @@ public sealed class EventProcessor(
 
         await db.SaveChangesAsync(cancellationToken);
 
-        return EventProcessingResult.Success();
+        return EventProcessingResult.Success(dependencyCreated: true);
     }
 
     private async Task<EventProcessingResult> ProcessGameStartedAsync(
@@ -178,7 +179,7 @@ public sealed class EventProcessor(
 
         await db.SaveChangesAsync(cancellationToken);
 
-        return EventProcessingResult.Success();
+        return EventProcessingResult.Success(dependencyCreated: true);
     }
 
     private async Task<EventProcessingResult> ProcessWindowClosedAsync(
@@ -288,7 +289,8 @@ public sealed class EventProcessor(
 
         if (game.ScoresReady)
         {
-            if (game.ScoresSnapshotJson != snapshot)
+            using var accepted = JsonDocument.Parse(game.ScoresSnapshotJson!);
+            if (!ScoresReadySnapshot.Matches(accepted.RootElement, data))
             {
                 return EventProcessingResult.Invalid(
                     "Conflicting ScoresReady snapshot.");

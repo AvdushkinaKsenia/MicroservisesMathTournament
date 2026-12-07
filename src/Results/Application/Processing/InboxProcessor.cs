@@ -34,6 +34,7 @@ public sealed class InboxProcessor(
             .ThenBy(x => x.ReceivedAtUtc)
             .ThenBy(x => x.Id)
             .Take(BatchSize)
+            .Select(x => x.Id)
             .ToListAsync(cancellationToken);
 
         // Вторая часть: самые новые сообщения.
@@ -43,10 +44,11 @@ public sealed class InboxProcessor(
             .ThenBy(x => x.NextAttemptAtUtc)
             .ThenBy(x => x.Id)
             .Take(BatchSize)
+            .Select(x => x.Id)
             .ToListAsync(cancellationToken);
 
         // Чередуем старые и новые сообщения, не добавляя дубликаты.
-        var messages = new List<InboxMessageEntity>(BatchSize);
+        var messages = new List<string>(BatchSize);
         var selectedIds = new HashSet<string>();
 
         for (var i = 0;
@@ -55,14 +57,14 @@ public sealed class InboxProcessor(
              i++)
         {
             if (i < oldestMessages.Count
-                && selectedIds.Add(oldestMessages[i].Id))
+                && selectedIds.Add(oldestMessages[i]))
             {
                 messages.Add(oldestMessages[i]);
             }
 
             if (i < newestMessages.Count
                 && messages.Count < BatchSize
-                && selectedIds.Add(newestMessages[i].Id))
+                && selectedIds.Add(newestMessages[i]))
             {
                 messages.Add(newestMessages[i]);
             }
@@ -70,9 +72,15 @@ public sealed class InboxProcessor(
 
         var processedCount = 0;
 
-        foreach (var message in messages)
+        foreach (var id in messages)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            var message = await db.InboxMessages.SingleOrDefaultAsync(
+                row => row.Id == id && row.Status == InboxStatuses.Pending, cancellationToken);
+
+            if (message is null)
+            {
+                continue;
+            }
 
             message.Attempts++;
 
@@ -92,12 +100,10 @@ public sealed class InboxProcessor(
 
                     processedCount++;
 
-                    // Успешная обработка зависимости может разблокировать
-                    // другие сообщения этого же турнира.
-                    await WakeTournamentMessagesAsync(
-                        message.TournamentId,
-                        message.Id,
-                        cancellationToken);
+                    if (result.DependencyCreated)
+                    {
+                        await WakeDependentsAsync(message, cancellationToken);
+                    }
                 }
                 else if (result.Quarantined)
                 {
@@ -128,35 +134,35 @@ public sealed class InboxProcessor(
                     "Failed to process Inbox event {EventId}",
                     message.Id);
 
-                message.LastError = exception.Message;
-                message.NextAttemptAtUtc =
-                    CalculateNextAttempt(message.Attempts);
-
-                await db.SaveChangesAsync(cancellationToken);
+                // Discard tracked writes from a failed finalization before rescheduling.
+                var attempts = message.Attempts;
+                var nextAttempt = CalculateNextAttempt(attempts);
+                db.ChangeTracker.Clear();
+                await db.InboxMessages
+                    .Where(row => row.Id == id && row.Status == InboxStatuses.Pending)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(row => row.Attempts, attempts)
+                        .SetProperty(row => row.NextAttemptAtUtc, nextAttempt)
+                        .SetProperty(row => row.LastError, exception.Message), cancellationToken);
             }
         }
 
         return processedCount;
     }
 
-    private async Task WakeTournamentMessagesAsync(
-        string tournamentId,
-        string processedMessageId,
-        CancellationToken cancellationToken)
+    private Task<int> WakeDependentsAsync(InboxMessageEntity dependency, CancellationToken cancellationToken)
     {
         var now = timeProvider.GetUtcNow().UtcDateTime;
+        var waiting = db.InboxMessages.Where(row => row.TournamentId == dependency.TournamentId
+            && row.Status == InboxStatuses.Pending && row.NextAttemptAtUtc > now);
 
-        await db.InboxMessages
-            .Where(x =>
-                x.TournamentId == tournamentId
-                && x.Status == InboxStatuses.Pending
-                && x.Id != processedMessageId
-                && x.NextAttemptAtUtc > now)
-            .ExecuteUpdateAsync(
-                setters => setters.SetProperty(
-                    x => x.NextAttemptAtUtc,
-                    now),
-                cancellationToken);
+        waiting = dependency.Type == "TournamentStartedForResults"
+            ? waiting.Where(row => row.Type == "GameStartedForResults")
+            : waiting.Where(row => row.GameId == dependency.GameId
+                && (row.Type == "ScoresReady" || row.Type == "SolutionsClosed" || row.Type == "AppealsClosed"));
+
+        return waiting.ExecuteUpdateAsync(
+            setters => setters.SetProperty(row => row.NextAttemptAtUtc, now), cancellationToken);
     }
 
     private DateTime CalculateNextAttempt(int attempts)

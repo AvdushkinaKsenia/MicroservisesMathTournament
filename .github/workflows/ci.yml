@@ -26,6 +26,9 @@ jobs:
       - name: Results checks
         run: dotnet run --project tests/Results.Checks --no-build
 
+      - name: Results HTTP and process restart
+        run: python3 -B tests/results_http.py
+
       - name: Results tests
         run: dotnet test tests/Results.Tests/Results.Tests.csproj --no-build --no-restore
 

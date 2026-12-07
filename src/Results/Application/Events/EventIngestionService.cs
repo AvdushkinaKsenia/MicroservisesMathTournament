@@ -173,7 +173,7 @@ public sealed class EventIngestionService(
 
         if (existing is not null)
         {
-            if (existing.Fingerprint == fingerprint)
+            if (IsDuplicate(existing, body, fingerprint))
             {
                 return new EventIngestionResult(Duplicate, id);
             }
@@ -244,7 +244,7 @@ public sealed class EventIngestionService(
                     cancellationToken);
 
             if (existing is not null
-                && existing.Fingerprint == fingerprint)
+                && IsDuplicate(existing, body, fingerprint))
             {
                 return new EventIngestionResult(Duplicate, id);
             }
@@ -517,6 +517,7 @@ public sealed class EventIngestionService(
 
             if (string.IsNullOrWhiteSpace(teamId)
                 || !row.TryGetProperty("score", out var score)
+                || score.ValueKind != JsonValueKind.Number
                 || !score.TryGetDecimal(out _))
             {
                 return "Every ScoresReady row requires teamId and numeric score.";
@@ -587,13 +588,32 @@ public sealed class EventIngestionService(
 
     private static string InvalidGameId() => "\0INVALID\0";
 
-    private static string CalculateFingerprint(JsonElement body)
+    private static bool IsDuplicate(InboxMessageEntity existing, JsonElement body, string fingerprint)
+    {
+        if (existing.Fingerprint == fingerprint)
+        {
+            return true;
+        }
+
+        if (existing is not { Type: "ScoresReady", Version: 2, Producer: "scores" }
+            || !body.TryGetProperty("data", out var data) || ValidateScoresReady(data) is not null)
+        {
+            return false;
+        }
+
+        using var original = JsonDocument.Parse(existing.PayloadJson);
+        return original.RootElement.TryGetProperty("data", out var originalData)
+            && CalculateFingerprint(original.RootElement, omitData: true) == CalculateFingerprint(body, omitData: true)
+            && ScoresReadySnapshot.Matches(originalData, data);
+    }
+
+    private static string CalculateFingerprint(JsonElement body, bool omitData = false)
     {
         using var stream = new MemoryStream();
 
         using (var writer = new Utf8JsonWriter(stream))
         {
-            WriteCanonicalJson(body, writer);
+            WriteCanonicalJson(body, writer, omitData);
         }
 
         return Convert.ToHexString(
@@ -608,7 +628,7 @@ public sealed class EventIngestionService(
 
     private static void WriteCanonicalJson(
         JsonElement element,
-        Utf8JsonWriter writer)
+        Utf8JsonWriter writer, bool omitData = false)
     {
         switch (element.ValueKind)
         {
@@ -621,6 +641,10 @@ public sealed class EventIngestionService(
                         property => property.Name,
                         StringComparer.Ordinal))
                 {
+                    if (omitData && property.NameEquals("data"))
+                    {
+                        continue;
+                    }
                     writer.WritePropertyName(property.Name);
                     WriteCanonicalJson(property.Value, writer);
                 }
