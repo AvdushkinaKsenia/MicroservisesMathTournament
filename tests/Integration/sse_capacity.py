@@ -14,6 +14,7 @@ def verify_sse_capacity():
     stand.command("/start", "start")
     wait("Scores projection for the SSE capacity check", lambda: stand.call("scores", stand.board)[0] == 200)
     route = stand.score_route("frontend")
+    results_route = f"/results-api/api{stand.path}/"
     limit = int(os.environ.get("STAND_SSE_LIMIT", "16"))
     assert limit >= 2
 
@@ -28,13 +29,29 @@ def verify_sse_capacity():
 
         def viewer():
             page = browser.new_page()
-            logs = {"get": [], "sse": [], "429": []}
+            logs = {"get": [], "sse": [], "429": [], "results": [], "http_bytes": []}
+            page.add_init_script("""() => {
+                new MutationObserver(() => {
+                    if (!window.appealVisibleAt && document.querySelector('[data-score-status="AppealUpheld"]')) {
+                        window.appealVisibleAt = Date.now() / 1000;
+                    }
+                }).observe(document, {childList: true, subtree: true});
+            }""")
 
             def requested(request):
                 if request.url.endswith(route):
                     logs["get"].append(time.monotonic())
                 elif request.url.endswith(route + "/stream"):
                     logs["sse"].append(time.monotonic())
+                elif results_route in request.url:
+                    logs["results"].append(time.monotonic())
+
+            def finished(request):
+                response = request.response()
+                if (request.url.endswith(route) or results_route in request.url or
+                        (request.url.endswith(route + "/stream") and response and response.status == 429)):
+                    sizes = request.sizes()
+                    logs["http_bytes"].append(sum(sizes.values()))
 
             def responded(response):
                 if response.url.endswith(route + "/stream") and response.status == 429:
@@ -42,6 +59,7 @@ def verify_sse_capacity():
 
             page.on("request", requested)
             page.on("response", responded)
+            page.on("requestfinished", finished)
             page.goto(stand.urls["frontend"] + "/")
             picker = page.locator("#tournament-select")
             expect(picker.locator(f'option[value="{stand.label}"]')).to_have_count(1, timeout=15000)
@@ -73,20 +91,26 @@ def verify_sse_capacity():
         assert max(intervals) - min(intervals) >= 0.02, intervals
         fallback_gets = sum(len(log["get"]) for _, _, log in extra)
         fallback_429s = sum(len(log["429"]) for _, _, log in extra)
+        fallback_results = sum(len(log["results"]) for _, _, log in extra)
+        fallback_bytes = sum(sum(log["http_bytes"]) for _, _, log in extra)
+        live_gets = len(live_logs["get"])
+        live_results = len(live_logs["results"])
+        live_bytes = sum(live_logs["http_bytes"])
         observation_seconds = time.monotonic() - retries_started
 
         stand.state()
         stand.command("/games/g1/start", "capacity-game")
         wait("capacity scenario Saga", lambda: stand.phase("g1", "Succeeded"))
-        fixture_started = time.monotonic()
+        fixture_started = time.time()
         wait("capacity scenario Simulator fixture", lambda: stand.fixture("g1"), 12)
         delays = []
         for page, status, _ in extra:
             expect(page.locator('[data-score-status="AppealUpheld"]')).to_have_text(
                 "7 · Апелляция удовлетворена", timeout=18000)
-            delays.append(time.monotonic() - fixture_started)
+            delays.append(page.evaluate("window.appealVisibleAt") - fixture_started)
             expect(status).to_have_text("Периодическое обновление")
         expect(live.locator('[data-score-status="AppealUpheld"]')).to_have_count(1)
+        live_delay = live.evaluate("window.appealVisibleAt") - fixture_started
         for stream, initial in holders:
             stand.next_snapshot(stream, initial, predicate=lambda snapshot:
                                 snapshot["games"][0]["rows"][0]["score"] == 7)
@@ -126,9 +150,11 @@ def verify_sse_capacity():
                 assert overflow.status == 429
         print(
             f"PASS: SSE with {limit // 2 + 1} and {limit + len(extra)} viewers; {limit} live slots. "
-            f"{fallback_gets} scoreboard GET and {fallback_429s} HTTP 429 for three fallback pages "
+            f"Three fallback pages: {fallback_gets} scoreboard GET, {fallback_results} Results GET, "
+            f"{fallback_429s} HTTP 429 and {fallback_bytes} HTTP bytes (headers and bodies; no open SSE) "
             f"in {observation_seconds:.1f}s; retry intervals {[round(value, 2) for value in intervals]}s; "
-            f"update observations {[round(value, 2) for value in delays]}s; "
+            f"one live page: {live_gets} scoreboard GET, {live_results} Results GET, {live_bytes} HTTP bytes; "
+            f"update delays fallback {[round(value, 2) for value in delays]}s, live {live_delay:.2f}s; "
             f"SSE recovered in {recovery:.2f}s; no GET for 5.5s after recovery.",
             flush=True,
         )

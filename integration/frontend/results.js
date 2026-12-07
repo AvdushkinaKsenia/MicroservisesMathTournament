@@ -182,8 +182,7 @@ function selectTournament() {
             key: JSON.stringify([[...confirmed].sort(), complete]),
             complete,
             games: [...(completed ? all : eligible)],
-            queryTournament: scoresUnavailable &&
-                (!tournament || (!completed && tournament.status === 'Running'))
+            queryTournament: scoresUnavailable && (!tournament || !completed)
         };
     }
 
