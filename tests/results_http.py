@@ -1,5 +1,6 @@
 """Check game identity, winner publication and the ScoresReady size over real HTTP."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
 import json
@@ -53,8 +54,10 @@ def exercise(base, tokens, database, restart):
 
     def send(tournament, kind, game, data, producer="tournament", version=1, *, event_id=None, expected=202):
         nonlocal next_id
-        next_id += 1
-        event = {"id": event_id or f"{next_id:032x}", "version": version, "type": kind, "producer": producer,
+        if event_id is None:
+            next_id += 1
+            event_id = f"{next_id:032x}"
+        event = {"id": event_id, "version": version, "type": kind, "producer": producer,
                  "tournamentId": tournament, "gameId": game, "occurredAt": NOW,
                  "correlationId": tournament, "causationId": None, "data": data}
         http = Request(base + "/internal/events", data=json.dumps(event).encode(),
@@ -66,7 +69,11 @@ def exercise(base, tokens, database, restart):
             response = error
         with response:
             assert response.status == expected, (kind, response.status)
-            assert json.load(response)["status"] == {202: "Pending", 200: "Duplicate", 409: "Quarantined"}[expected]
+            body = json.load(response)
+            if expected == 400:
+                assert "version" in body["error"], body
+            else:
+                assert body["status"] == {202: "Pending", 200: "Duplicate", 409: "Quarantined"}[expected]
         return event["id"]
 
     def begin(tournament, teams, games):
@@ -106,6 +113,7 @@ def exercise(base, tokens, database, restart):
         raise AssertionError(f"Unexpected Inbox state for {event_id}: {row}")
 
     snapshot = {"rows": [{"teamId": "a", "score": 7}, {"teamId": "b", "score": 3}], "appliedVerdicts": ["v1", "v2"]}
+    send("cup-restart", "ScoresReady", "g1", snapshot, "scores", "2", expected=400)
     pending = send("cup-restart", "ScoresReady", "g1", snapshot, "scores", 2)
     scheduled = inbox_state(pending, lambda row: row[0] == "Pending" and row[1] > 0)
     restart()
@@ -121,9 +129,15 @@ def exercise(base, tokens, database, restart):
     send("cup-restart", "ScoresReady", "g1", equivalent, "scores", 2, event_id=pending, expected=200)
     duplicate = send("cup-restart", "ScoresReady", "g1", equivalent, "scores", 2)
     inbox_state(duplicate, lambda row: row[0] == "Processed")
-    for conflict in ({**equivalent, "appliedVerdicts": ["v2", "v3"]},
-                     {**equivalent, "rows": [{"score": 4, "teamId": "b"}, {"score": 7, "teamId": "a"}]}):
+    conflicts = ({**equivalent, "appliedVerdicts": ["v2", "v3"]},
+                 {**equivalent, "rows": [{"score": 4, "teamId": "b"}, {"score": 7, "teamId": "a"}]})
+
+    def repeat_conflict(conflict):
         send("cup-restart", "ScoresReady", "g1", conflict, "scores", 2, event_id=pending, expected=409)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(repeat_conflict, conflicts * 8))
+    for conflict in conflicts:
         conflict_id = send("cup-restart", "ScoresReady", "g1", conflict, "scores", 2)
         inbox_state(conflict_id, lambda row: row[0] == "Quarantined")
     assert wait_game("cup-restart", "g1") == original
@@ -131,7 +145,10 @@ def exercise(base, tokens, database, restart):
         assert connection.execute(
             "SELECT COUNT(*) FROM OutboxMessages WHERE TournamentId = 'cup-restart'"
         ).fetchone()[0] == 2
-    print("PASS: Results resumes pending Inbox after process restart and distinguishes semantic replays from conflicts.")
+        assert connection.execute(
+            "SELECT COUNT(*) FROM InboxMessages WHERE Id LIKE 'conflict-%'"
+        ).fetchone()[0] == 2
+    print("PASS: Results resumes pending Inbox after restart and distinguishes semantic replays from concurrent conflicts.")
 
     begin("cup-a", ["a", "b"], ["g1", "g2"])
     finish("cup-a", "g1", ["a", "b"], [])

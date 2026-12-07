@@ -65,6 +65,7 @@ public sealed class EventIngestionService(
         }
 
         if (!body.TryGetProperty("version", out var versionElement)
+            || versionElement.ValueKind != JsonValueKind.Number
             || !versionElement.TryGetInt32(out var version)
             || version <= 0)
         {
@@ -293,10 +294,8 @@ public sealed class EventIngestionService(
 
         var conflictId = $"conflict-{conflictKey}";
 
-        var alreadyStored = await db.InboxMessages
-            .AnyAsync(
-                message => message.Id == conflictId,
-                cancellationToken);
+        var conflicts = db.InboxMessages.Where(message => message.Id == conflictId);
+        var alreadyStored = await conflicts.AnyAsync(cancellationToken);
 
         if (!alreadyStored)
         {
@@ -320,7 +319,18 @@ public sealed class EventIngestionService(
                 LastError = $"Conflicting payload for event ID '{originalId}'."
             });
 
-            await db.SaveChangesAsync(cancellationToken);
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException)
+            {
+                db.ChangeTracker.Clear();
+                if (!await conflicts.AnyAsync(cancellationToken))
+                {
+                    throw;
+                }
+            }
         }
 
         return new EventIngestionResult(
