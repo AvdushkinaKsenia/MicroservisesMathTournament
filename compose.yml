@@ -1,0 +1,153 @@
+name: math-tournament
+
+x-tls: &tls
+  Urls: "https://+:8443"
+  ASPNETCORE_Kestrel__Certificates__Default__Path: /tls/server.pfx
+  SSL_CERT_FILE: /tls/ca.crt
+
+x-probe: &probe
+  interval: 5s
+  timeout: 3s
+  retries: 12
+  start_period: 10s
+
+services:
+  tournament:
+    image: math-stand/tournament:local
+    restart: unless-stopped
+    volumes:
+      - tournament-data:/data
+      - ./integration/.stand/ca.crt:/tls/ca.crt:ro
+      - ./integration/.stand/tournament.pfx:/tls/server.pfx:ro
+    environment:
+      <<: *tls
+      ASPNETCORE_Kestrel__Certificates__Default__Password: ${TLS_PASSWORD:?run integration/init.py first}
+      ConnectionStrings__Tournament: "Data Source=/data/tournament.db;Default Timeout=5"
+      Demo__Enabled: "false"
+      TournamentIntegration__PreparationTimeoutSeconds: "${PREPARATION_TIMEOUT:-15}"
+      TournamentAuth__Actors__organizer__Role: "Organizer"
+      TournamentAuth__Actors__organizer__Token: "${ORGANIZER_TOKEN:?run integration/init.py first}"
+      TournamentAuth__Actors__operator__Role: "Operator"
+      TournamentAuth__Actors__operator__Token: "${OPERATOR_TOKEN:?run integration/init.py first}"
+      TournamentAuth__Actors__captain_a__Role: "Captain"
+      TournamentAuth__Actors__captain_a__Token: "${CAPTAIN_A_TOKEN:?run integration/init.py first}"
+      TournamentAuth__Actors__captain_b__Role: "Captain"
+      TournamentAuth__Actors__captain_b__Token: "${CAPTAIN_B_TOKEN:?run integration/init.py first}"
+      TournamentIntegration__Peers__scores__Endpoint: "https://scores:8443/internal/events"
+      TournamentIntegration__Peers__scores__OutgoingToken: "${TOURNAMENT_SCORES:?run integration/init.py first}"
+      TournamentIntegration__Peers__scores__ReplyToken: "${SCORES_TOURNAMENT:?run integration/init.py first}"
+      TournamentIntegration__Peers__results__Endpoint: "https://results:8443/internal/events"
+      TournamentIntegration__Peers__results__OutgoingToken: "${TOURNAMENT_RESULTS:?run integration/init.py first}"
+      TournamentIntegration__Peers__results__ReplyToken: "${RESULTS_TOKEN:?run integration/init.py first}"
+    ports:
+      - "127.0.0.1:5101:8443"
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "curl", "-fsS", "--cacert", "/tls/ca.crt", "https://tournament:8443/health"]
+  scores:
+    image: math-stand/scores:local
+    restart: unless-stopped
+    volumes:
+      - scores-data:/data
+      - ./integration/.stand/ca.crt:/tls/ca.crt:ro
+      - ./integration/.stand/scores.pfx:/tls/server.pfx:ro
+    environment:
+      <<: *tls
+      ASPNETCORE_Kestrel__Certificates__Default__Password: ${TLS_PASSWORD:?run integration/init.py first}
+      Scores__Database: "/data/scores.db"
+      Scores__TournamentEvents: "https://tournament:8443/internal/events"
+      Scores__ResultsEvents: "https://results:8443/internal/events"
+      Scores__ProducerTokens__tournament: "${TOURNAMENT_SCORES:?run integration/init.py first}"
+      Scores__ProducerTokens__team: "${TEAM_SCORES:?run integration/init.py first}"
+      Scores__ProducerTokens__checking: "${CHECKING_SCORES:?run integration/init.py first}"
+      Scores__ProducerTokens__results: "${RESULTS_TOKEN:?run integration/init.py first}"
+      Scores__ServiceToken: "${SCORES_TOURNAMENT:?run integration/init.py first}"
+      Scores__OperatorToken: "${SCORES_OPERATOR:?run integration/init.py first}"
+      Scores__SimulatorContextToken: "${SIMULATOR_CONTEXT:?run integration/init.py first}"
+    ports:
+      - "127.0.0.1:5102:8443"
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "curl", "-fsS", "--cacert", "/tls/ca.crt", "https://scores:8443/health"]
+  results:
+    image: math-stand/results:local
+    profiles: [results]
+    restart: unless-stopped
+    volumes:
+      - results-data:/data
+      - ./integration/.stand/ca.crt:/tls/ca.crt:ro
+      - ./integration/.stand/results.pfx:/tls/server.pfx:ro
+    environment:
+      <<: *tls
+      ASPNETCORE_Kestrel__Certificates__Default__Password: ${TLS_PASSWORD:?run integration/init.py first}
+      ASPNETCORE_URLS: "https://+:8443"
+      Results__DatabasePath: "/data/results.db"
+      Results__Operator__Name: "operator"
+      Results__ProducerTokens__tournament: "${TOURNAMENT_RESULTS:?run integration/init.py first}"
+      Results__ProducerTokens__scores: "${SCORES_TOURNAMENT:?run integration/init.py first}"
+      Results__Operator__ApiKey: "${RESULTS_OPERATOR:?run integration/init.py first}"
+      Results__Outbox__Destinations__0__Name: "tournament"
+      Results__Outbox__Destinations__0__Url: "https://tournament:8443/internal/events"
+      Results__Outbox__Destinations__0__BearerToken: "${RESULTS_TOKEN:?run integration/init.py first}"
+      Results__Outbox__Destinations__0__EventTypes__0: "GameFinalized"
+      Results__Outbox__Destinations__0__EventTypes__1: "WinnerDetermined"
+      Results__Outbox__Destinations__1__Name: "scores"
+      Results__Outbox__Destinations__1__Url: "https://scores:8443/internal/events"
+      Results__Outbox__Destinations__1__BearerToken: "${RESULTS_TOKEN:?run integration/init.py first}"
+      Results__Outbox__Destinations__1__EventTypes__0: "GameFinalized"
+      Results__Outbox__Destinations__1__EventTypes__1: "WinnerDetermined"
+    ports:
+      - "127.0.0.1:5103:8443"
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "curl", "-fsS", "--cacert", "/tls/ca.crt", "https://results:8443/health/ready"]
+  simulator:
+    image: math-stand/simulator:local
+    profiles: [demo]
+    restart: unless-stopped
+    volumes:
+      - simulator-data:/data
+      - ./integration/.stand/ca.crt:/tls/ca.crt:ro
+      - ./integration/.stand/simulator.pfx:/tls/server.pfx:ro
+    environment:
+      <<: *tls
+      ASPNETCORE_Kestrel__Certificates__Default__Password: ${TLS_PASSWORD:?run integration/init.py first}
+      Simulator__Enabled: "true"
+      Simulator__Database: "/data/simulator.db"
+      Simulator__TournamentEvents: "https://tournament:8443/internal/events"
+      Simulator__ScoresEvents: "https://scores:8443/internal/events"
+      Simulator__TournamentToken: "${TOURNAMENT_SIMULATOR:?run integration/init.py first}"
+      Simulator__FormsToken: "${SIMULATOR_TOURNAMENT:?run integration/init.py first}"
+      Simulator__TeamToken: "${TEAM_SCORES:?run integration/init.py first}"
+      Simulator__CheckingToken: "${CHECKING_SCORES:?run integration/init.py first}"
+      Simulator__ScoresContextToken: "${SIMULATOR_CONTEXT:?run integration/init.py first}"
+      Simulator__DeliveryToken: "${SIMULATOR_DELIVERY:?run integration/init.py first}"
+    ports:
+      - "127.0.0.1:5104:8443"
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "curl", "-fsS", "--cacert", "/tls/ca.crt", "https://simulator:8443/health"]
+
+  frontend:
+    build: integration/frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - ./integration/.stand/ca.crt:/tls/ca.crt:ro
+      - ./integration/.stand/frontend.crt:/tls/frontend.crt:ro
+      - ./integration/.stand/frontend.key:/tls/frontend.key:ro
+    depends_on:
+      tournament:
+        condition: service_healthy
+      scores:
+        condition: service_healthy
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "curl", "-fsS", "--cacert", "/tls/ca.crt", "https://localhost:8443/health"]
+
+volumes:
+  tournament-data:
+  scores-data:
+  results-data:
+  simulator-data:
