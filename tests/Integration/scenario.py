@@ -351,16 +351,18 @@ def verify_official_when_scores_is_late(stand, *, offline):
                 tournament["status"] = "Registration"
                 for game in tournament["games"]:
                     game["status"] = "Configured"
-                registering = True
+                response_phase = "not-registered"
 
                 def tournament_state(route):
-                    if registering:
+                    if response_phase != "completed":
                         route.fulfill(json=tournament)
                     else:
                         route.continue_()
 
                 def results_state(route):
-                    if registering:
+                    if response_phase == "not-registered":
+                        route.fulfill(status=404)
+                    elif response_phase == "unavailable":
                         route.fulfill(status=503)
                     else:
                         route.continue_()
@@ -405,9 +407,12 @@ def verify_official_when_scores_is_late(stand, *, offline):
             official = section.get_by_role("heading", name="Официальные результаты").locator("..")
             final = official.get_by_role("table", name="Турнирный зачёт")
             if offline:
-                expect(official.get_by_text("Сервис результатов временно недоступен.", exact=True)).to_be_visible()
+                expect(official.get_by_text("Официальный зачёт ещё формируется.", exact=True)).to_be_visible()
                 assert len(reads) == 1 and reads[0].endswith(official_path + "/standings"), reads
-                registering = False
+                response_phase = "unavailable"
+                expect(official.get_by_text("Сервис результатов временно недоступен.", exact=True)).to_be_visible(
+                    timeout=10000)
+                response_phase = "completed"
             expect(final.get_by_role("row").nth(1).locator("td")).to_have_text(
                 ["1", "Team a", expected, "Да" if offline else ""], timeout=20000)
             for game in ("g1", "g2") if offline else ("g1",):
@@ -422,6 +427,22 @@ def verify_official_when_scores_is_late(stand, *, offline):
                 assert sum(url.endswith("/games/g2/results") for url in reads) == 1, reads
                 print("PASS: an open Registration page recovers Results after 503 with Scores offline and stops polling",
                       flush=True)
+
+                switch_route = "/results-api/api/tournaments/switch-before-results/standings"
+                switch_requests = []
+                page.route(lambda url: url.endswith(switch_route),
+                           lambda route: switch_requests.append(route.request.url))
+                picker.evaluate("""select =>
+                    select.append(new Option('Switch before results', 'switch-before-results'))""")
+                with page.expect_request(lambda request: request.url.endswith(switch_route)):
+                    picker.select_option("switch-before-results")
+                with page.expect_event("requestfailed", predicate=lambda request: request.url.endswith(switch_route)):
+                    picker.select_option(stand.label)
+                expect(final.get_by_role("row").nth(1).locator("td")).to_have_text(
+                    ["1", "Team a", "200", "Да"], timeout=15000)
+                page.wait_for_timeout(4500)
+                assert len(switch_requests) == 1, switch_requests
+                print("PASS: switching tournaments cancels the previous official request and retries", flush=True)
             else:
                 assert attempts == 2, reads
                 print("PASS: Results catches up after 409 while Scores stays Scored", flush=True)
