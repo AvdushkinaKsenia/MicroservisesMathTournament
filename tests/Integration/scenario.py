@@ -345,6 +345,8 @@ def verify_official_when_scores_is_late(stand, *, offline):
             attempts = 0
 
             if offline:
+                other = Stand(plain=stand.context is None)
+                other.prepare()
                 page.route(lambda url: url.endswith(score_route), lambda route: route.fulfill(status=503))
                 status, tournament = stand.call("tournament", stand.path)
                 assert status == 200
@@ -402,7 +404,18 @@ def verify_official_when_scores_is_late(stand, *, offline):
             page.goto(stand.urls["frontend"] + "/")
             picker = page.locator("#tournament-select")
             expect(picker.locator(f'option[value="{stand.label}"]')).to_have_count(1, timeout=15000)
-            picker.select_option(stand.label)
+            if offline:
+                picker.select_option("")
+                expect(picker).to_have_value("")
+                expect(picker).to_be_enabled()
+                reads.clear()
+                with page.expect_response(
+                    lambda response: response.status == 404 and response.url.endswith(official_path + "/standings"),
+                    timeout=10000,
+                ):
+                    picker.select_option(stand.label)
+            else:
+                picker.select_option(stand.label)
             section = page.get_by_role("region", name="Баллы и результаты")
             official = section.get_by_role("heading", name="Официальные результаты").locator("..")
             final = official.get_by_role("table", name="Турнирный зачёт")
@@ -428,20 +441,20 @@ def verify_official_when_scores_is_late(stand, *, offline):
                 print("PASS: an open Registration page recovers Results after 503 with Scores offline and stops polling",
                       flush=True)
 
-                switch_route = "/results-api/api/tournaments/switch-before-results/standings"
-                switch_requests = []
-                page.route(lambda url: url.endswith(switch_route),
-                           lambda route: switch_requests.append(route.request.url))
-                picker.evaluate("""select =>
-                    select.append(new Option('Switch before results', 'switch-before-results'))""")
-                with page.expect_request(lambda request: request.url.endswith(switch_route)):
-                    picker.select_option("switch-before-results")
-                with page.expect_event("requestfailed", predicate=lambda request: request.url.endswith(switch_route)):
+                switch_route = f"/results-api/api{other.path}/standings"
+                held_routes = []
+                page.route(lambda url: url.endswith(switch_route), lambda route: held_routes.append(route))
+                expect(picker.locator(f'option[value="{other.label}"]')).to_have_count(1)
+                with page.expect_request(lambda request: request.url.endswith(switch_route), timeout=6000):
+                    picker.select_option(other.label)
+                with page.expect_event("requestfailed", predicate=lambda request: request.url.endswith(switch_route),
+                                       timeout=6000):
                     picker.select_option(stand.label)
                 expect(final.get_by_role("row").nth(1).locator("td")).to_have_text(
                     ["1", "Team a", "200", "Да"], timeout=15000)
                 page.wait_for_timeout(4500)
-                assert len(switch_requests) == 1, switch_requests
+                assert len(held_routes) == 1, len(held_routes)
+                held_routes[0].abort()
                 print("PASS: switching tournaments cancels the previous official request and retries", flush=True)
             else:
                 assert attempts == 2, reads
