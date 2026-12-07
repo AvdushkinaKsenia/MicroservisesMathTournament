@@ -30,13 +30,15 @@ def verify_sse_capacity():
         def viewer():
             page = browser.new_page()
             logs = {"get": [], "sse": [], "429": [], "results": [], "http_bytes": []}
-            page.add_init_script("""() => {
-                new MutationObserver(() => {
-                    if (!window.appealVisibleAt && document.querySelector('[data-score-status="AppealUpheld"]')) {
+            page.add_init_script("""(() => {
+                const observer = new MutationObserver(() => {
+                    if (document.querySelector('[data-score-status="AppealUpheld"]')) {
                         window.appealVisibleAt = Date.now() / 1000;
+                        observer.disconnect();
                     }
-                }).observe(document, {childList: true, subtree: true});
-            }""")
+                });
+                observer.observe(document, {childList: true, subtree: true});
+            })()""")
 
             def requested(request):
                 if request.url.endswith(route):
@@ -107,10 +109,10 @@ def verify_sse_capacity():
         for page, status, _ in extra:
             expect(page.locator('[data-score-status="AppealUpheld"]')).to_have_text(
                 "7 · Апелляция удовлетворена", timeout=18000)
-            delays.append(page.evaluate("window.appealVisibleAt") - fixture_started)
+            delays.append(page.wait_for_function("window.appealVisibleAt", timeout=3000).json_value() - fixture_started)
             expect(status).to_have_text("Периодическое обновление")
         expect(live.locator('[data-score-status="AppealUpheld"]')).to_have_count(1)
-        live_delay = live.evaluate("window.appealVisibleAt") - fixture_started
+        live_delay = live.wait_for_function("window.appealVisibleAt", timeout=3000).json_value() - fixture_started
         for stream, initial in holders:
             stand.next_snapshot(stream, initial, predicate=lambda snapshot:
                                 snapshot["games"][0]["rows"][0]["score"] == 7)
