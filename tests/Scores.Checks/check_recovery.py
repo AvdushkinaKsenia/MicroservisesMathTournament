@@ -121,6 +121,14 @@ with running() as (host, peer):
     delivered = wait(lambda: peer.received(type="ScoresReady", tournamentId=tid))
     assert delivered[0][0]["data"] == dict(rows=[dict(teamId="a", score=5), dict(teamId="b", score=0)],
                                            appliedVerdicts=[correction["id"]])
+    # The peer records receipt before sending its HTTP response. Kill the process
+    # only after the sender has durably acknowledged this exact envelope.
+    ready_id = delivered[0][0]["id"]
+    try:
+        wait(lambda: host.query("select Status from outbox where Id=?", ready_id) == [("Sent",)])
+    except AssertionError as error:
+        state = host.query("select Status, Attempts, LastError from outbox where Id=?", ready_id)
+        raise AssertionError(f"ScoresReady {ready_id} was not acknowledged before restart: {state}") from error
     frozen = host.request(board)[1]
 
     host.stop()
