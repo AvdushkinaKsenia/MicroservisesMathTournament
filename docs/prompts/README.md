@@ -39,6 +39,7 @@
 - [Финальное критическое код-ревью](integration/04-final-integration-code-review.md) — PR №10, после исправлений SSE.
 - [Официальные итоги и дедлайн SSE-теста](integration/05-official-results-and-sse-test-deadline.md) — PR №10, исправления по итогам ревью.
 - [Комплексная доработка после ревью Results, Scores и интеграции](integration/06-cross-service-review-followup.md) — PR №8, №9 и №10.
+- [Независимая доставка Results, снимок зачёта и WinnerDetermined](integration/07-results-review-and-delivery.md)
 
 ## Документация
 
