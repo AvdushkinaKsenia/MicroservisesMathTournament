@@ -519,7 +519,10 @@ def main(args, *, restart=None):
 
     board = wait("both GameFinalized events and WinnerDetermined reach Scores", completed_scoreboard)
     assert [game["status"] for game in board["games"]] == ["Finalized", "Finalized"]
-    assert [row["points"] for row in board["standings"]] == [200, 196]
+    assert [(row["teamId"], row["score"], row["place"], row["points"]) for row in board["standings"]] == [
+        ("a", 200, 1, 100), ("b", 196, 2, 98)]
+    print("PASS: Tournament completed and Scores accepted accumulated scores 200/196 and placement points 100/98",
+          flush=True)
     assert board["winnerTeamIds"] == ["a"]
     if args.frontend:
         assert stand.call("frontend", "/results-api" + path) == (200, official)
