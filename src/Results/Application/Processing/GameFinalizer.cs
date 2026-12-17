@@ -129,7 +129,7 @@ public sealed class GameFinalizer(
             CausationId: causationId,
             Data: standings);
 
-        db.OutboxMessages.Add(new OutboxMessageEntity
+        db.Enqueue(new OutboxMessageEntity
         {
             Id = envelope.Id,
             Type = envelope.Type,

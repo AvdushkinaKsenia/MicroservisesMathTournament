@@ -46,6 +46,7 @@ internal static class OutboxChecks
                 ]
             });
 
+        await publisher.RestoreRoutesAsync(CancellationToken.None);
         await publisher.PublishBatchAsync(CancellationToken.None);
 
         var saved =
@@ -97,6 +98,7 @@ internal static class OutboxChecks
                 MaxAttempts = 3
             });
 
+        await publisher.RestoreRoutesAsync(CancellationToken.None);
         await publisher.PublishBatchAsync(CancellationToken.None);
 
         var saved =
@@ -145,6 +147,7 @@ internal static class OutboxChecks
                 MaxAttempts = 1
             });
 
+        await publisher.RestoreRoutesAsync(CancellationToken.None);
         await publisher.PublishBatchAsync(CancellationToken.None);
 
         var saved =
@@ -235,6 +238,7 @@ internal static class OutboxChecks
                         ]
                     });
 
+                await publisher.RestoreRoutesAsync(CancellationToken.None);
                 await publisher.PublishBatchAsync(
                     CancellationToken.None);
 

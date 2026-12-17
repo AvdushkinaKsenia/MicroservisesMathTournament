@@ -16,6 +16,8 @@ public sealed record TournamentRank(
 
 public static class RankingCalculator
 {
+    public static int PointsForPlace(int place) => 100 - 2 * (place - 1);
+
     // Расчёт мест и турнирных очков в отдельной игре.
     public static IReadOnlyList<Standing> CalculateGame(
         IEnumerable<TeamScore> source)
@@ -68,7 +70,7 @@ public static class RankingCalculator
                 currentPlace = index + 1;
             }
 
-            var points = 100 - 2 * (currentPlace - 1);
+            var points = PointsForPlace(currentPlace);
 
             result.Add(new Standing(
                 TeamId: row.TeamId,

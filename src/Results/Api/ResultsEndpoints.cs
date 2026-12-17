@@ -27,46 +27,37 @@ public static class ResultsEndpoints
         return app;
     }
 
-    private static async Task<IResult> GetStandings(
+    public static async Task<IResult> GetStandings(
         string tournamentId,
         ResultsDbContext db,
         CancellationToken cancellationToken)
     {
-        var tournament = await db.Tournaments
-            .AsNoTracking()
-            .FirstOrDefaultAsync(
-                x => x.TournamentId == tournamentId,
-                cancellationToken);
+        var rows = await (
+            from tournament in db.Tournaments.AsNoTracking()
+            where tournament.TournamentId == tournamentId
+            join standing in db.TournamentStandings.AsNoTracking()
+                on tournament.TournamentId equals standing.TournamentId into standings
+            from row in standings.DefaultIfEmpty()
+            orderby row.Place, row.TeamId
+            select new { tournament.Status, Row = row })
+            .ToListAsync(cancellationToken);
 
-        if (tournament is null)
+        if (rows.Count == 0)
+            return Results.NotFound(new { error = "tournament_not_found" });
+
+        var status = rows[0].Status;
+        return Results.Ok(new
         {
-            return Results.NotFound(new
-            {
-                error = "tournament_not_found"
-            });
-        }
-
-        var completed = tournament.Status == "Completed";
-        var standings = await db.TournamentStandings
-            .AsNoTracking()
-            .Where(x => x.TournamentId == tournamentId)
-            .OrderBy(x => x.Place)
-            .ThenBy(x => x.TeamId)
-            .Select(x => new
+            tournamentId,
+            status,
+            standings = rows.Select(x => x.Row).OfType<TournamentStandingEntity>().Select(x => new
             {
                 x.TeamId,
                 x.TotalScore,
                 x.TotalPoints,
                 x.Place,
-                IsWinner = completed && x.IsWinner
+                IsWinner = status == "Completed" && x.IsWinner
             })
-            .ToListAsync(cancellationToken);
-
-        return Results.Ok(new
-        {
-            tournamentId,
-            tournament.Status,
-            standings
         });
     }
 

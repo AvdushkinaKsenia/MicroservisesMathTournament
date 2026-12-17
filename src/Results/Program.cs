@@ -32,12 +32,16 @@ builder.Services.AddScoped<GameFinalizer>();
 builder.Services.AddScoped<TournamentFinalizer>();
 
 // Outbox: надёжная доставка исходящих событий.
-builder.Services.Configure<OutboxOptions>(
-    builder.Configuration.GetSection(OutboxOptions.SectionName));
+builder.Services.AddOptions<OutboxOptions>()
+    .BindConfiguration(OutboxOptions.SectionName)
+    .Validate(o => o.Destinations.All(d => !string.IsNullOrWhiteSpace(d.Name)) &&
+        o.Destinations.Select(d => d.Name).Distinct(StringComparer.Ordinal).Count() == o.Destinations.Length,
+        "Outbox destinations require distinct nonempty names.")
+    .ValidateOnStart();
 
 builder.Services.AddHttpClient("ResultsOutbox", client =>
 {
-    client.Timeout = TimeSpan.FromSeconds(15);
+    client.Timeout = Timeout.InfiniteTimeSpan;
     client.DefaultRequestHeaders.UserAgent.ParseAdd(
         "MathTournament-Results/1.0");
 });
@@ -119,6 +123,8 @@ await using (var scope = app.Services.CreateAsyncScope())
         .GetRequiredService<ResultsDbContext>();
 
     await db.Database.MigrateAsync();
+    await scope.ServiceProvider.GetRequiredService<OutboxPublisher>()
+        .RestoreRoutesAsync(app.Lifetime.ApplicationStopping);
 }
 
 // Каждый маршрут регистрируется ровно один раз.

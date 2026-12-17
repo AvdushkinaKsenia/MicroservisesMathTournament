@@ -95,7 +95,7 @@ public sealed class TournamentFinalizer(
                 TeamId: x.TeamId,
                 Score: x.TotalPoints,
                 Place: x.Place,
-                Points: x.TotalPoints))
+                Points: RankingCalculator.PointsForPlace(x.Place)))
             .ToArray();
 
         var now = timeProvider.GetUtcNow();
@@ -115,7 +115,7 @@ public sealed class TournamentFinalizer(
             CausationId: causationId,
             Data: winnerRows);
 
-        db.OutboxMessages.Add(new OutboxMessageEntity
+        db.Enqueue(new OutboxMessageEntity
         {
             Id = envelope.Id,
             Type = envelope.Type,

@@ -1,11 +1,22 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using MathTournament.ResultsService.Infrastructure.Outbox;
 
 namespace MathTournament.ResultsService.Infrastructure.Persistence;
 
 public sealed class ResultsDbContext(
-    DbContextOptions<ResultsDbContext> options)
+    DbContextOptions<ResultsDbContext> options, IOptions<OutboxOptions>? outbox = null)
     : DbContext(options)
 {
+    public DbSet<OutboxDelivery> OutboxDeliveries => Set<OutboxDelivery>();
+
+    public void Enqueue(OutboxMessageEntity message)
+    {
+        OutboxMessages.Add(message);
+        if (outbox is not null)
+            OutboxDeliveries.AddRange(outbox.Value.DeliveriesFor(message));
+    }
+
     public DbSet<InboxMessageEntity> InboxMessages =>
         Set<InboxMessageEntity>();
 
@@ -33,6 +44,10 @@ public sealed class ResultsDbContext(
 
         ConfigureInbox(modelBuilder);
         ConfigureOutbox(modelBuilder);
+        var delivery = modelBuilder.Entity<OutboxDelivery>();
+        delivery.HasKey(x => new { x.EventId, x.Destination });
+        delivery.HasOne(x => x.Message).WithMany().HasForeignKey(x => x.EventId);
+        delivery.HasIndex(x => new { x.Status, x.Destination, x.NextAttemptAtUtc });
         ConfigureTournaments(modelBuilder);
         ConfigureGames(modelBuilder);
         ConfigureGameResults(modelBuilder);

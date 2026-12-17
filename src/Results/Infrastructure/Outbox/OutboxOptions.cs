@@ -1,3 +1,5 @@
+using MathTournament.ResultsService.Infrastructure.Persistence;
+
 namespace MathTournament.ResultsService.Infrastructure.Outbox;
 
 public sealed class OutboxOptions
@@ -5,6 +7,20 @@ public sealed class OutboxOptions
     public const string SectionName = "Results:Outbox";
 
     public OutboxDestinationOptions[] Destinations { get; set; } = [];
+
+    public int AttemptTimeoutSeconds { get; set; } = 15;
+
+    public IEnumerable<OutboxDelivery> DeliveriesFor(OutboxMessageEntity message) =>
+        Destinations.Where(d => d.EventTypes.Length == 0 || d.EventTypes.Contains(message.Type))
+            .Select(d => new OutboxDelivery
+            {
+                EventId = message.Id,
+                Destination = d.Name,
+                Status = message.Status,
+                Attempts = message.Attempts,
+                NextAttemptAtUtc = message.NextAttemptAtUtc,
+                LastError = message.LastError
+            });
 
     public int PollingIntervalSeconds { get; set; } = 2;
 

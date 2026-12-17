@@ -35,19 +35,20 @@ public static class OutboxEndpoints
             return Results.Unauthorized();
         }
 
-        var messages = await db.OutboxMessages
+        var messages = await db.OutboxDeliveries
             .AsNoTracking()
             .Where(x => x.Status == OutboxStatuses.DeadLetter)
-            .OrderBy(x => x.CreatedAtUtc)
+            .OrderBy(x => x.Message.CreatedAtUtc)
             .Take(100)
             .Select(x => new
             {
-                x.Id,
-                x.Type,
-                x.TournamentId,
-                x.GameId,
+                Id = x.EventId,
+                x.Destination,
+                x.Message.Type,
+                x.Message.TournamentId,
+                x.Message.GameId,
                 x.Attempts,
-                x.CreatedAtUtc,
+                x.Message.CreatedAtUtc,
                 x.LastError
             })
             .ToListAsync(cancellationToken);
@@ -69,6 +70,7 @@ public static class OutboxEndpoints
             return Results.Unauthorized();
         }
 
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var message = await db.OutboxMessages
             .FirstOrDefaultAsync(
                 x => x.Id == eventId,
@@ -82,7 +84,12 @@ public static class OutboxEndpoints
             });
         }
 
-        if (message.Status != OutboxStatuses.DeadLetter)
+        var destination = context.Request.Query["destination"].ToString();
+        var deliveries = await db.OutboxDeliveries.Where(d => d.EventId == eventId)
+            .ToListAsync(cancellationToken);
+        var failed = deliveries.Where(d => d.Status == OutboxStatuses.DeadLetter &&
+            (destination.Length == 0 || d.Destination == destination)).ToList();
+        if (failed.Count == 0)
         {
             return Results.Conflict(new
             {
@@ -95,21 +102,23 @@ public static class OutboxEndpoints
             configuration["Results:Operator:Name"]
             ?? "configured-operator";
 
-        message.Status = OutboxStatuses.Pending;
-        message.Attempts = 0;
-        message.NextAttemptAtUtc =
-            timeProvider.GetUtcNow().UtcDateTime;
-        message.PublishedAtUtc = null;
-        message.LastError = null;
-
+        foreach (var delivery in failed)
+        {
+            delivery.Status = OutboxStatuses.Pending;
+            delivery.Attempts = 0;
+            delivery.NextAttemptAtUtc = timeProvider.GetUtcNow().UtcDateTime;
+            delivery.LastError = null;
+        }
+        OutboxDelivery.Summarize(message, deliveries);
         await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         loggerFactory.CreateLogger("Results.Outbox.OperatorAudit")
             .LogWarning(
-                "Operator {OperatorName} manually requeued Outbox event {EventId} ({EventType}).",
+                "Operator {OperatorName} manually requeued Outbox event {EventId} ({EventType}) to {Destinations}.",
                 operatorName,
                 message.Id,
-                message.Type);
+                message.Type, string.Join(",", failed.Select(d => d.Destination)));
 
         return Results.Accepted(
             "/ops/outbox/dead-letter",

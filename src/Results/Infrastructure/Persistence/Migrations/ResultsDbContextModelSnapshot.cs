@@ -223,6 +223,37 @@ namespace MathTournament.ResultsService.Infrastructure.Persistence.Migrations
                     b.ToTable("InboxResolutionAudits", (string)null);
                 });
 
+            modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.OutboxDelivery", b =>
+                {
+                    b.Property<string>("EventId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Destination")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("LastError")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("NextAttemptAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("PublishedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("EventId", "Destination");
+
+                    b.HasIndex("Status", "Destination", "NextAttemptAtUtc");
+
+                    b.ToTable("OutboxDeliveries");
+                });
+
             modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.OutboxMessageEntity", b =>
                 {
                     b.Property<string>("Id")
@@ -371,6 +402,17 @@ namespace MathTournament.ResultsService.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("TournamentStandings", (string)null);
+                });
+
+            modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.OutboxDelivery", b =>
+                {
+                    b.HasOne("MathTournament.ResultsService.Infrastructure.Persistence.OutboxMessageEntity", "Message")
+                        .WithMany()
+                        .HasForeignKey("EventId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Message");
                 });
 #pragma warning restore 612, 618
         }

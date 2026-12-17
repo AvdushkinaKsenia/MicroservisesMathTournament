@@ -3,6 +3,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
 import json
 import os
 from pathlib import Path
@@ -47,6 +49,56 @@ def standings(base, tournament):
     status, body = get(base, f"/api/tournaments/{tournament}/standings")
     assert status == 200, (status, body)
     return body
+
+
+class Recipient(BaseHTTPRequestHandler):
+    recovered = Event()
+    requests = []
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        status = 503 if self.path == "/tournament" and not self.recovered.is_set() else 202
+        self.requests.append((self.path, body, status))
+        self.send_response(status)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def verify_delivery(base, database, restart, operator):
+    deadline = time.monotonic() + 35
+
+    def wait_for(expected):
+        with closing(sqlite3.connect(database)) as conn:
+            while time.monotonic() < deadline:
+                rows = conn.execute(
+                    "SELECT d.EventId, d.Destination, d.Status FROM OutboxDeliveries d "
+                    "JOIN OutboxMessages m ON m.Id = d.EventId "
+                    "WHERE m.TournamentId = 'cup-restart' AND m.Type = 'WinnerDetermined' ORDER BY d.Destination"
+                ).fetchall()
+                if [row[2] for row in rows] == ["Published", expected]:
+                    return rows[0][0]
+                time.sleep(0.1)
+        raise AssertionError(f"Delivery deadline exceeded waiting for Tournament {expected}, observed {rows}")
+
+    event_id = wait_for("DeadLetter")
+    restart()
+    headers = {"Authorization": "Bearer " + operator}
+    path = base + "/ops/outbox/"
+    with urlopen(Request(path + "dead-letter", headers=headers), timeout=5) as response:
+        items = [item for item in json.load(response)["items"] if item["id"] == event_id]
+        assert [item["destination"] for item in items] == ["tournament"], items
+    Recipient.recovered.set()
+    with urlopen(Request(path + event_id + "/retry?destination=tournament",
+                         headers=headers, method="POST"), timeout=5) as response:
+        assert response.status == 202
+    wait_for("Published")
+    calls = [(path, body, status) for path, body, status in Recipient.requests if json.loads(body)["id"] == event_id]
+    assert sorted((path, status) for path, _, status in calls) == [
+        ("/scores", 202), ("/tournament", 202), ("/tournament", 503)]
+    assert len({body for _, body, _ in calls}) == 1
+    print("PASS: Scores receives immediately, only Tournament retries after 503, process restart and operator recovery.")
 
 
 def exercise(base, tokens, database, restart):
@@ -171,6 +223,12 @@ def exercise(base, tokens, database, restart):
     finish("cup-a", "g2", ["a", "b"], [])
     wait_game("cup-a", "g2")
     final = standings(base, "cup-a")
+    with closing(sqlite3.connect(database)) as connection:
+        payload, = connection.execute(
+            "SELECT PayloadJson FROM OutboxMessages WHERE TournamentId = 'cup-a' AND Type = 'WinnerDetermined'"
+        ).fetchone()
+        assert [(row["score"], row["place"], row["points"]) for row in json.loads(payload)["data"]] == [
+            (200, 1, 100), (196, 2, 98)]
     assert final["status"] == "Completed"
     assert [(row["teamId"], row["totalPoints"], row["isWinner"]) for row in final["standings"]] == [
         ("a", 200, True), ("b", 196, False)]
@@ -188,7 +246,16 @@ if __name__ == "__main__":
             base = f"http://127.0.0.1:{listener.getsockname()[1]}"
         env = os.environ | {"Results__DatabasePath": str(folder / "results.db")}
         env.update({f"Results__ProducerTokens__{producer}": token for producer, token in tokens.items()})
-        with tempfile.TemporaryFile(mode="w+b") as log:
+        with ThreadingHTTPServer(("127.0.0.1", 0), Recipient) as server, tempfile.TemporaryFile(mode="w+b") as log:
+            Thread(target=server.serve_forever, daemon=True).start()
+            env["Results__Operator__ApiKey"] = secrets.token_hex(32)
+            env["Results__Outbox__MaxAttempts"] = "1"
+            for index, name in enumerate(("tournament", "scores")):
+                prefix = f"Results__Outbox__Destinations__{index}__"
+                env[prefix + "Name"] = name
+                env[prefix + "Url"] = f"http://127.0.0.1:{server.server_port}/{name}"
+                env[prefix + "EventTypes__0"] = "WinnerDetermined"
+
             def start():
                 return subprocess.Popen([os.environ.get("DOTNET_HOST_PATH", "dotnet"), str(dll), "--urls", base],
                                         cwd=dll.parent, env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -212,11 +279,13 @@ if __name__ == "__main__":
                     "/api/tournaments/{tournamentId}/standings",
                 } <= set(openapi["paths"])
                 exercise(base, tokens, folder / "results.db", restart)
+                verify_delivery(base, folder / "results.db", restart, env["Results__Operator__ApiKey"])
             except Exception:
                 log.seek(0)
                 print(log.read().decode(errors="replace")[-5000:])
                 raise
             finally:
+                server.shutdown()
                 if process.poll() is None:
                     process.kill()
                 process.wait(timeout=15)
