@@ -1,0 +1,9 @@
+services:
+  tournament:
+    environment:
+      Demo__Enabled: "true"
+      TournamentIntegration__Peers__forms__Producer: simulator
+      TournamentIntegration__Peers__forms__Endpoint: https://simulator:8443/internal/events
+      TournamentIntegration__Peers__forms__FixtureEndpoint: https://simulator:8443/internal/fixtures
+      TournamentIntegration__Peers__forms__OutgoingToken: "${TOURNAMENT_SIMULATOR:?run integration/init.py first}"
+      TournamentIntegration__Peers__forms__ReplyToken: "${SIMULATOR_TOURNAMENT:?run integration/init.py first}"

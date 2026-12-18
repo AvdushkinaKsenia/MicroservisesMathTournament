@@ -1,0 +1,14 @@
+**
+!Directory.Build.props
+!src/
+!src/Tournament/
+!src/Tournament/**
+!src/Shared.Contracts/
+!src/Shared.Contracts/**
+**/bin/
+**/obj/
+**/*.db*
+**/*.env*
+**/*.pfx
+**/*.pem
+**/*.key
