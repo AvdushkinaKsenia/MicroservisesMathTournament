@@ -9,51 +9,37 @@ public sealed class OutboxBackgroundService(
     ILogger<OutboxBackgroundService> logger)
     : BackgroundService
 {
-    protected override async Task ExecuteAsync(
-        CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        logger.LogInformation("Results Outbox dispatcher started.");
+        // One sequential worker per configured recipient. A slow HTTP call cannot hold up another queue.
+        return Task.WhenAll(options.Value.Destinations.Select(d => DispatchAsync(d.Name, stoppingToken)));
+    }
 
+    private async Task DispatchAsync(string destination, CancellationToken stoppingToken)
+    {
+        var idle = TimeSpan.FromSeconds(Math.Clamp(options.Value.PollingIntervalSeconds, 1, 60));
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                using var scope = scopeFactory.CreateScope();
-
-                var publisher = scope.ServiceProvider
-                    .GetRequiredService<OutboxPublisher>();
-
-                var processed = await publisher.PublishBatchAsync(stoppingToken);
-
-                if (processed == 0)
+                int processed;
+                await using (var scope = scopeFactory.CreateAsyncScope())
                 {
-                    var seconds = Math.Clamp(
-                        options.Value.PollingIntervalSeconds,
-                        1,
-                        60);
-
-                    await Task.Delay(
-                        TimeSpan.FromSeconds(seconds),
-                        stoppingToken);
+                    var publisher = scope.ServiceProvider.GetRequiredService<OutboxPublisher>();
+                    processed = await publisher.PublishBatchAsync(stoppingToken, destination);
                 }
+                if (processed == 0)
+                    await Task.Delay(idle, stoppingToken);
             }
-            catch (OperationCanceledException)
-                when (stoppingToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 break;
             }
             catch (Exception exception)
             {
-                logger.LogError(
-                    exception,
-                    "Unexpected error in Results Outbox dispatcher.");
-
-                await Task.Delay(
-                    TimeSpan.FromSeconds(2),
-                    stoppingToken);
+                logger.LogError(exception, "Outbox dispatcher failed for {Destination}", destination);
+                await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
             }
         }
-
-        logger.LogInformation("Results Outbox dispatcher stopped.");
     }
 }

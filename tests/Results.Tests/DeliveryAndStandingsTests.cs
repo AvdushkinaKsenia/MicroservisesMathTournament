@@ -162,6 +162,32 @@ public sealed class DeliveryAndStandingsTests : IDisposable
         Assert.Equal(2, await db.OutboxDeliveries.CountAsync(token));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UnroutableMessageRequiresExplicitRecoveryAfterConfigurationChange(bool empty)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = deadline.Token;
+        var destinations = settings.Destinations;
+        settings.Destinations = empty ? [] : [destinations[1]];
+        await using (var db = Open())
+        {
+            await db.Database.MigrateAsync(token);
+            db.Enqueue(Message("unrouted", "GameFinalized"));
+            await db.SaveChangesAsync(token);
+            Assert.Equal("DeadLetter", (await db.OutboxMessages.SingleAsync(token)).Status);
+            Assert.Equal("", (await db.OutboxDeliveries.SingleAsync(token)).Destination);
+        }
+        settings.Destinations = destinations;
+        await using var reopened = Open();
+        using var receiver = new Receiver("503");
+        var publisher = Publisher(reopened, receiver);
+        await publisher.RestoreRoutesAsync(token);
+        Assert.Equal(0, await publisher.PublishBatchAsync(token));
+        Assert.Equal("DeadLetter", (await reopened.OutboxDeliveries.SingleAsync(token)).Status);
+    }
+
     private sealed class ReadBarrier : DbCommandInterceptor
     {
         public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);

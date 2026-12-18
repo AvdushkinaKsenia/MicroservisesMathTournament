@@ -44,7 +44,7 @@ builder.Services.AddHttpClient("ResultsOutbox", client =>
     client.Timeout = Timeout.InfiniteTimeSpan;
     client.DefaultRequestHeaders.UserAgent.ParseAdd(
         "MathTournament-Results/1.0");
-});
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
 builder.Services.AddScoped<OutboxPublisher>();
 builder.Services.AddHostedService<OutboxBackgroundService>();

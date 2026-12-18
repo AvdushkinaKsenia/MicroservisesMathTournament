@@ -13,8 +13,28 @@ public sealed class ResultsDbContext(
     public void Enqueue(OutboxMessageEntity message)
     {
         OutboxMessages.Add(message);
-        if (outbox is not null)
-            OutboxDeliveries.AddRange(outbox.Value.DeliveriesFor(message));
+        AssignRoutes(message, outbox?.Value ?? new OutboxOptions());
+    }
+
+    public void AssignRoutes(OutboxMessageEntity message, OutboxOptions settings)
+    {
+        var deliveries = settings.DeliveriesFor(message).ToList();
+        if (deliveries.Count == 0)
+        {
+            // An empty name is reserved for an unroutable envelope. Only an operator may bind it later.
+            message.Status = OutboxStatuses.DeadLetter;
+            message.LastError = $"No configured destination for {message.Type}.";
+            deliveries.Add(new OutboxDelivery
+            {
+                EventId = message.Id,
+                Destination = "",
+                Status = message.Status,
+                Attempts = message.Attempts,
+                LastError = message.LastError,
+                NextAttemptAtUtc = DateTime.MaxValue
+            });
+        }
+        OutboxDeliveries.AddRange(deliveries);
     }
 
     public DbSet<InboxMessageEntity> InboxMessages =>

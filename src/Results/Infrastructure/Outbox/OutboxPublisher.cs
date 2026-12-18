@@ -13,32 +13,53 @@ public sealed class OutboxPublisher(
     IOptions<OutboxOptions> options,
     ILogger<OutboxPublisher> logger)
 {
-    // Старые события не содержат подтверждений по адресатам. Фиксируем маршруты
-    // при первом запуске с конфигурацией, сохраняя исходные ID, сроки и DeadLetter.
     public async Task RestoreRoutesAsync(CancellationToken cancellationToken)
     {
-        var settings = options.Value;
-        if (settings.Destinations.Length == 0) return;
-        var types = settings.Destinations.SelectMany(d => d.EventTypes).Distinct().ToArray();
-        var allTypes = settings.Destinations.Any(d => d.EventTypes.Length == 0);
+        // Legacy envelopes have no recipient-level confirmations.
         while (true)
         {
-            var legacy = await db.OutboxMessages.AsNoTracking()
-                .Where(m => m.Status != OutboxStatuses.Published && (allTypes || types.Contains(m.Type))
-                    && !db.OutboxDeliveries.Any(d => d.EventId == m.Id))
+            var legacy = await db.OutboxMessages
+                .Where(m => m.Status != OutboxStatuses.Published &&
+                    !db.OutboxDeliveries.Any(d => d.EventId == m.Id))
                 .Take(100).ToListAsync(cancellationToken);
-            if (legacy.Count == 0) return;
-            db.OutboxDeliveries.AddRange(legacy.SelectMany(settings.DeliveriesFor));
+            if (legacy.Count == 0) break;
+            foreach (var message in legacy)
+                db.AssignRoutes(message, options.Value);
+            await db.SaveChangesAsync(cancellationToken);
+            db.ChangeTracker.Clear();
+        }
+
+        // A removed recipient must remain addressable by its original name.
+        var names = options.Value.Destinations.Select(d => d.Name).ToArray();
+        while (true)
+        {
+            var ids = await db.OutboxDeliveries
+                .Where(d => d.Status == OutboxStatuses.Pending && !names.Contains(d.Destination))
+                .Select(d => d.EventId).Distinct().Take(100).ToListAsync(cancellationToken);
+            if (ids.Count == 0) break;
+            var rows = await db.OutboxDeliveries.Include(d => d.Message)
+                .Where(d => ids.Contains(d.EventId)).ToListAsync(cancellationToken);
+            foreach (var group in rows.GroupBy(d => d.EventId))
+            {
+                foreach (var row in group.Where(d => d.Status == OutboxStatuses.Pending && !names.Contains(d.Destination)))
+                {
+                    row.Status = OutboxStatuses.DeadLetter;
+                    row.LastError = $"Missing destination '{row.Destination}'.";
+                }
+                OutboxDelivery.Summarize(group.First().Message, group.ToList());
+            }
             await db.SaveChangesAsync(cancellationToken);
             db.ChangeTracker.Clear();
         }
     }
 
-    public async Task<int> PublishBatchAsync(CancellationToken cancellationToken)
+    public async Task<int> PublishBatchAsync(CancellationToken cancellationToken, string? destination = null)
     {
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var due = db.OutboxDeliveries.AsNoTracking()
             .Where(d => d.Status == OutboxStatuses.Pending && d.NextAttemptAtUtc <= now);
+        if (destination is not null)
+            due = due.Where(d => d.Destination == destination);
         var names = await due.Select(d => d.Destination).Distinct().ToListAsync(cancellationToken);
         var lanes = new List<Queue<OutboxDelivery>>();
         foreach (var name in names)
