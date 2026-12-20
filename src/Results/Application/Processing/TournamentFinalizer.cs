@@ -52,7 +52,12 @@ public sealed class TournamentFinalizer(
                 tournament.ExpectedGameIdsJson,
                 JsonOptions) ?? [];
 
-        if (expectedGameIds.Length == 0)
+        var expectedTeamIds =
+            JsonSerializer.Deserialize<string[]>(
+                tournament.ExpectedTeamIdsJson,
+                JsonOptions) ?? [];
+
+        if (expectedGameIds.Length == 0 || expectedTeamIds.Length == 0)
         {
             return;
         }
@@ -69,6 +74,25 @@ public sealed class TournamentFinalizer(
                 id,
                 StringComparer.Ordinal));
 
+        if (allGamesFinalized)
+        {
+            // Итог объявляется только при наличии вклада каждой команды
+            // в каждой ожидаемой игре (ровно один вклад на пару игра/команда).
+            var contributions = await db.GameResults
+                .Where(x => x.TournamentId == tournamentId)
+                .Select(x => new { x.GameId, x.TeamId })
+                .Distinct()
+                .ToListAsync(cancellationToken);
+
+            var contributed = contributions
+                .Select(x => (x.GameId, x.TeamId))
+                .ToHashSet();
+
+            allGamesFinalized = expectedGameIds.All(gameId =>
+                expectedTeamIds.All(teamId =>
+                    contributed.Contains((gameId, teamId))));
+        }
+
         await RebuildStandingsAsync(
             tournamentId,
             tournament.ExpectedTeamIdsJson,
@@ -83,13 +107,14 @@ public sealed class TournamentFinalizer(
             return;
         }
 
-        // Все строки таблицы уже сохранены в БД.
         var standings = await db.TournamentStandings
             .Where(x => x.TournamentId == tournamentId)
             .OrderBy(x => x.Place)
             .ThenBy(x => x.TeamId)
             .ToListAsync(cancellationToken);
 
+        // score — сумма игровых points; place — место по этой сумме;
+        // points — по месту (прежний формат), без повторного суммирования.
         var winnerRows = standings
             .Select(x => new Standing(
                 TeamId: x.TeamId,
@@ -176,7 +201,6 @@ public sealed class TournamentFinalizer(
             })
             .ToArray();
 
-        // Расчёт накопительных мест выполняется в Domain.
         var calculated = RankingCalculator
             .CalculateTournament(teamTotals);
 

@@ -1,5 +1,8 @@
-
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using MathTournament.Contracts;
 using MathTournament.ResultsService.Application.Events;
 using MathTournament.ResultsService.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -11,6 +14,8 @@ public sealed class EventProcessor(
     TimeProvider timeProvider,
     GameFinalizer gameFinalizer)
 {
+    private const string SharedCompetition = "SharedCompetition";
+
     private static readonly JsonSerializerOptions JsonOptions =
         new(JsonSerializerDefaults.Web);
 
@@ -23,76 +28,92 @@ public sealed class EventProcessor(
             using var document = JsonDocument.Parse(message.PayloadJson);
             var root = document.RootElement;
 
-            if (!root.TryGetProperty("data", out var data))
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("data", out var data))
             {
-                return EventProcessingResult.Invalid(
-                    "Event data is missing.");
+                return EventProcessingResult.Invalid("Event data is missing.");
             }
 
             return message.Type switch
             {
                 "TournamentStartedForResults" =>
-                    await ProcessTournamentStartedAsync(
-                        message, data, cancellationToken),
-
+                    await ProcessTournamentStartedAsync(message, data, cancellationToken),
                 "GameStartedForResults" =>
-                    await ProcessGameStartedAsync(
-                        message, data, cancellationToken),
-
+                    await ProcessGameStartedAsync(message, data, cancellationToken),
                 "SolutionsClosed" =>
-                    await ProcessWindowClosedAsync(
-                        message, true, data, cancellationToken),
-
+                    await ProcessWindowClosedAsync(message, true, data, cancellationToken),
                 "AppealsClosed" =>
-                    await ProcessWindowClosedAsync(
-                        message, false, data, cancellationToken),
-
+                    await ProcessWindowClosedAsync(message, false, data, cancellationToken),
                 "ScoresReady" =>
-                    await ProcessScoresReadyAsync(
-                        message, data, cancellationToken),
-
+                    await ProcessScoresReadyAsync(message, data, cancellationToken),
                 _ => EventProcessingResult.Invalid(
                     $"Unsupported event type: {message.Type}.")
             };
         }
         catch (JsonException)
         {
-            return EventProcessingResult.Invalid(
-                "Stored event contains invalid JSON.");
+            return EventProcessingResult.Invalid("Stored event contains invalid JSON.");
         }
     }
+
+    private static T? TryDeserialize<T>(JsonElement data) where T : class
+    {
+        try
+        {
+            return data.Deserialize<T>(JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static bool HasDistinctNonEmpty(IReadOnlyList<string?>? values) =>
+        values is { Count: > 0 }
+        && values.All(x => !string.IsNullOrWhiteSpace(x))
+        && values.Distinct(StringComparer.Ordinal).Count() == values.Count;
 
     private async Task<EventProcessingResult> ProcessTournamentStartedAsync(
         InboxMessageEntity message,
         JsonElement data,
         CancellationToken cancellationToken)
     {
+        var payload = TryDeserialize<TournamentStartedForResults>(data);
+
+        if (payload?.Teams is null || payload.GameIds is null)
+        {
+            return EventProcessingResult.Invalid(
+                "TournamentStartedForResults has an invalid payload.");
+        }
+
+        if (!string.Equals(payload.TiePolicy, SharedCompetition, StringComparison.Ordinal))
+        {
+            return EventProcessingResult.Invalid(
+                "Only tiePolicy=SharedCompetition is supported.");
+        }
+
+        var teamIds = payload.Teams.Select(x => x?.Id).ToArray();
+        var gameIds = payload.GameIds.Cast<string?>().ToArray();
+
+        if (!HasDistinctNonEmpty(teamIds) || !HasDistinctNonEmpty(gameIds))
+        {
+            return EventProcessingResult.Invalid(
+                "Teams and games must be non-empty and contain no duplicates.");
+        }
+
+        var teamsJson = JsonSerializer.Serialize(teamIds, JsonOptions);
+        var gamesJson = JsonSerializer.Serialize(gameIds, JsonOptions);
+
         var existing = await db.Tournaments
             .FirstOrDefaultAsync(
                 x => x.TournamentId == message.TournamentId,
                 cancellationToken);
 
-        var teams = data.GetProperty("teams");
-        var gameIds = data.GetProperty("gameIds");
-
-        var teamIds = teams.EnumerateArray()
-            .Select(x => x.GetProperty("id").GetString()!)
-            .ToArray();
-
-        var expectedGameIds = gameIds.EnumerateArray()
-            .Select(x => x.GetString()!)
-            .ToArray();
-
-        var name = $"Tournament {message.TournamentId}";
-        var tiePolicy = data.GetProperty("tiePolicy").GetString()!;
-
         if (existing is not null)
         {
-            if (existing.ExpectedTeamIdsJson !=
-                    JsonSerializer.Serialize(teamIds, JsonOptions)
-                || existing.ExpectedGameIdsJson !=
-                    JsonSerializer.Serialize(expectedGameIds, JsonOptions)
-                || existing.TiePolicy != tiePolicy)
+            if (existing.ExpectedTeamIdsJson != teamsJson
+                || existing.ExpectedGameIdsJson != gamesJson
+                || existing.TiePolicy != payload.TiePolicy)
             {
                 return EventProcessingResult.Invalid(
                     "Tournament projection conflicts with an existing tournament.");
@@ -101,18 +122,36 @@ public sealed class EventProcessor(
             return EventProcessingResult.Success();
         }
 
-        db.Tournaments.Add(new TournamentProjectionEntity
+        var teamNames = payload.Teams.Select(x => x!.Name).ToArray();
+
+        if (teamNames.Any(string.IsNullOrWhiteSpace))
+        {
+            return EventProcessingResult.Invalid(
+                "Every team must have a non-empty name.");
+        }
+
+        var tournament = new TournamentProjectionEntity
         {
             TournamentId = message.TournamentId,
-            Name = name,
-            TiePolicy = tiePolicy,
+            Name = $"Tournament {message.TournamentId}",
+            TiePolicy = payload.TiePolicy,
             Status = "Active",
-            ExpectedTeamIdsJson =
-                JsonSerializer.Serialize(teamIds, JsonOptions),
-            ExpectedGameIdsJson =
-                JsonSerializer.Serialize(expectedGameIds, JsonOptions),
+            ExpectedTeamIdsJson = teamsJson,
+            ExpectedGameIdsJson = gamesJson,
             StartedAtUtc = timeProvider.GetUtcNow().UtcDateTime
-        });
+        };
+
+        db.Tournaments.Add(tournament);
+
+        for (var i = 0; i < teamIds.Length; i++)
+        {
+            db.TournamentTeams.Add(new TournamentTeamEntity
+            {
+                TournamentId = message.TournamentId,
+                TeamId = teamIds[i]!,
+                Name = teamNames[i]
+            });
+        }
 
         await db.SaveChangesAsync(cancellationToken);
 
@@ -124,31 +163,36 @@ public sealed class EventProcessor(
         JsonElement data,
         CancellationToken cancellationToken)
     {
-        var tournamentExists = await db.Tournaments
-            .AnyAsync(
-                x => x.TournamentId == message.TournamentId,
-                cancellationToken);
-
-        if (!tournamentExists)
-        {
-            return EventProcessingResult.Pending(
-                "Waiting for TournamentStartedForResults.");
-        }
-
         if (string.IsNullOrWhiteSpace(message.GameId))
         {
             return EventProcessingResult.Invalid(
                 "GameStartedForResults requires gameId.");
         }
 
+        var payload = TryDeserialize<GameStartedForResults>(data);
+
+        if (payload is null
+            || payload.SolutionsDue == default
+            || payload.AppealsDue == default
+            || payload.AppealsDue < payload.SolutionsDue)
+        {
+            return EventProcessingResult.Invalid(
+                "GameStartedForResults has invalid solutionsDue/appealsDue.");
+        }
+
         var expectedGames = await db.Tournaments
             .Where(x => x.TournamentId == message.TournamentId)
             .Select(x => x.ExpectedGameIdsJson)
-            .FirstAsync(cancellationToken);
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (expectedGames is null)
+        {
+            return EventProcessingResult.Pending(
+                "Waiting for TournamentStartedForResults.");
+        }
 
         var gameIds = JsonSerializer.Deserialize<string[]>(
-            expectedGames,
-            JsonOptions) ?? [];
+            expectedGames, JsonOptions) ?? [];
 
         if (!gameIds.Contains(message.GameId, StringComparer.Ordinal))
         {
@@ -156,12 +200,12 @@ public sealed class EventProcessor(
                 "Game is not registered in this tournament.");
         }
 
-        var existing = await db.Games
-            .FirstOrDefaultAsync(
-                x => x.TournamentId == message.TournamentId && x.GameId == message.GameId,
-                cancellationToken);
+        var exists = await db.Games.AnyAsync(
+            x => x.TournamentId == message.TournamentId
+                 && x.GameId == message.GameId,
+            cancellationToken);
 
-        if (existing is not null)
+        if (exists)
         {
             return EventProcessingResult.Success();
         }
@@ -175,6 +219,15 @@ public sealed class EventProcessor(
             Status = "Active",
             CreatedAtUtc = now,
             UpdatedAtUtc = now
+        });
+
+        db.GameWindows.Add(new GameWindowEntity
+        {
+            TournamentId = message.TournamentId,
+            GameId = message.GameId,
+            SolutionsDueUtc = payload.SolutionsDue.UtcDateTime,
+            AppealsDueUtc = payload.AppealsDue.UtcDateTime,
+            CreatedAtUtc = now
         });
 
         await db.SaveChangesAsync(cancellationToken);
@@ -194,9 +247,20 @@ public sealed class EventProcessor(
                 "Window closure event requires gameId.");
         }
 
+        if (data.ValueKind != JsonValueKind.String
+            || !DateTimeOffset.TryParse(
+                data.GetString(),
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal,
+                out var deadline))
+        {
+            return EventProcessingResult.Invalid("Invalid closure deadline.");
+        }
+
         var game = await db.Games
             .FirstOrDefaultAsync(
-                x => x.TournamentId == message.TournamentId && x.GameId == message.GameId,
+                x => x.TournamentId == message.TournamentId
+                     && x.GameId == message.GameId,
                 cancellationToken);
 
         if (game is null)
@@ -205,11 +269,28 @@ public sealed class EventProcessor(
                 "Waiting for GameStartedForResults.");
         }
 
-        if (data.ValueKind != JsonValueKind.String
-            || !DateTimeOffset.TryParse(data.GetString(), out _))
+        var windowType = solutionsWindow
+            ? GameClosureTypes.Solutions
+            : GameClosureTypes.Appeals;
+
+        // Смысловой повтор закрытия с новым ID не повторяет эффект.
+        var alreadyClosed = await db.GameClosures.AnyAsync(
+            x => x.TournamentId == message.TournamentId
+                 && x.GameId == message.GameId
+                 && x.WindowType == windowType,
+            cancellationToken);
+
+        if (!alreadyClosed)
         {
-            return EventProcessingResult.Invalid(
-                "Invalid closure deadline.");
+            db.GameClosures.Add(new GameClosureEntity
+            {
+                TournamentId = message.TournamentId,
+                GameId = message.GameId,
+                WindowType = windowType,
+                DeadlineUtc = deadline.UtcDateTime,
+                SourceEventId = message.Id,
+                ReceivedAtUtc = timeProvider.GetUtcNow().UtcDateTime
+            });
         }
 
         if (solutionsWindow)
@@ -226,10 +307,7 @@ public sealed class EventProcessor(
         await db.SaveChangesAsync(cancellationToken);
 
         await gameFinalizer.TryFinalizeAsync(
-            message.TournamentId,
-            message.GameId,
-            message.Id,
-            cancellationToken);
+            message.TournamentId, message.GameId, message.Id, cancellationToken);
 
         return EventProcessingResult.Success();
     }
@@ -241,13 +319,22 @@ public sealed class EventProcessor(
     {
         if (string.IsNullOrWhiteSpace(message.GameId))
         {
-            return EventProcessingResult.Invalid(
-                "ScoresReady requires gameId.");
+            return EventProcessingResult.Invalid("ScoresReady requires gameId.");
+        }
+
+        var payload = TryDeserialize<ScoresReady>(data);
+
+        if (payload?.Rows is null
+            || payload.AppliedVerdicts is null
+            || payload.Rows.Any(x => x is null))
+        {
+            return EventProcessingResult.Invalid("ScoresReady has an invalid payload.");
         }
 
         var game = await db.Games
             .FirstOrDefaultAsync(
-                x => x.TournamentId == message.TournamentId && x.GameId == message.GameId,
+                x => x.TournamentId == message.TournamentId
+                     && x.GameId == message.GameId,
                 cancellationToken);
 
         if (game is null)
@@ -256,69 +343,68 @@ public sealed class EventProcessor(
                 "Waiting for GameStartedForResults.");
         }
 
-        var tournament = await db.Tournaments
-            .FirstOrDefaultAsync(
-                x => x.TournamentId == message.TournamentId,
-                cancellationToken);
+        var expectedTeamsJson = await db.Tournaments
+            .Where(x => x.TournamentId == message.TournamentId)
+            .Select(x => x.ExpectedTeamIdsJson)
+            .FirstOrDefaultAsync(cancellationToken);
 
-        if (tournament is null)
+        if (expectedTeamsJson is null)
         {
             return EventProcessingResult.Pending(
                 "Waiting for tournament projection.");
         }
 
         var expectedTeams = JsonSerializer.Deserialize<string[]>(
-            tournament.ExpectedTeamIdsJson,
-            JsonOptions) ?? [];
+            expectedTeamsJson, JsonOptions) ?? [];
 
-        var rows = data.GetProperty("rows");
+        var receivedTeams = payload.Rows.Select(x => x.TeamId).ToArray();
 
-        var receivedTeams = rows.EnumerateArray()
-            .Select(x => x.GetProperty("teamId").GetString()!)
-            .ToArray();
-
-        if (receivedTeams.Length != expectedTeams.Length
-            || !expectedTeams.ToHashSet(StringComparer.Ordinal)
-                .SetEquals(receivedTeams))
+        if (receivedTeams.Any(string.IsNullOrWhiteSpace)
+            || receivedTeams.Distinct(StringComparer.Ordinal).Count() != receivedTeams.Length
+            || receivedTeams.Length != expectedTeams.Length
+            || !expectedTeams.ToHashSet(StringComparer.Ordinal).SetEquals(receivedTeams))
         {
             return EventProcessingResult.Invalid(
                 "ScoresReady must contain exactly one row for every tournament team.");
         }
 
-        var snapshot = data.GetRawText();
-
         if (game.ScoresReady)
         {
             using var accepted = JsonDocument.Parse(game.ScoresSnapshotJson!);
+
             if (!ScoresReadySnapshot.Matches(accepted.RootElement, data))
             {
                 return EventProcessingResult.Invalid(
                     "Conflicting ScoresReady snapshot.");
             }
+        }
+        else
+        {
+            var rawSnapshot = data.GetRawText();
+            var now = timeProvider.GetUtcNow().UtcDateTime;
 
-            // Снимок уже сохранён, но предыдущий процесс мог завершиться
-            // до финализации игры. Повторная доставка идентичного события
-            // должна повторно запустить проверку условий финализации.
-            await gameFinalizer.TryFinalizeAsync(
-                message.TournamentId,
-                message.GameId,
-                message.Id,
-                cancellationToken);
+            game.ScoresSnapshotJson = rawSnapshot;
+            game.ScoresReady = true;
+            game.UpdatedAtUtc = now;
 
-            return EventProcessingResult.Success();
+            db.ScoresSnapshots.Add(new ScoresSnapshotEntity
+            {
+                TournamentId = message.TournamentId,
+                GameId = message.GameId,
+                PayloadJson = rawSnapshot,
+                Fingerprint = Convert.ToHexString(
+                    SHA256.HashData(Encoding.UTF8.GetBytes(rawSnapshot))),
+                SourceEventId = message.Id,
+                ConfirmedAtUtc = now
+            });
+
+            await db.SaveChangesAsync(cancellationToken);
         }
 
-        game.ScoresSnapshotJson = snapshot;
-        game.ScoresReady = true;
-        game.UpdatedAtUtc = timeProvider.GetUtcNow().UtcDateTime;
-
-        await db.SaveChangesAsync(cancellationToken);
-
+        // Повтор идентичного снимка снова проверяет условия финализации
+        // (процесс мог упасть между сохранением снимка и финализацией).
         await gameFinalizer.TryFinalizeAsync(
-            message.TournamentId,
-            message.GameId,
-            message.Id,
-            cancellationToken);
+            message.TournamentId, message.GameId, message.Id, cancellationToken);
 
         return EventProcessingResult.Success();
     }
