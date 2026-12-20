@@ -4,6 +4,8 @@
 интерфейса и проверки стенда. Сервисные ветки объединяются локально или внутри CI.
 Точные версии PR №2, №8 и №9 закреплены в `integration/assemble.py`.
 
+[Эксплуатационные сценарии и резервное копирование](operational-scenarios.md)
+
 ## Сборка и запуск
 
 Требуются Git, .NET SDK 10, Python 3.12 или новее, OpenSSL, Docker Engine и Docker Compose v2. На Windows Docker Desktop должен использовать режим Linux-контейнеров. Проверьте версии команд из терминала: `git --version`, `dotnet --version`, `python --version`, `openssl version` и `docker compose version`.
