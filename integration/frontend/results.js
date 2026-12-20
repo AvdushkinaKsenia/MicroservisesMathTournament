@@ -140,6 +140,7 @@ function selectTournament() {
         const label = document.createElement('label');
         label.append(title + ' ');
         const select = document.createElement('select');
+        select.setAttribute('aria-label', title);
         for (const [value, name] of values) select.add(new Option(name, value));
         label.append(select);
         panel.append(label);
