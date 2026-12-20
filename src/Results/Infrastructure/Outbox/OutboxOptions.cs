@@ -10,18 +10,6 @@ public sealed class OutboxOptions
 
     public int AttemptTimeoutSeconds { get; set; } = 15;
 
-    public IEnumerable<OutboxDelivery> DeliveriesFor(OutboxMessageEntity message) =>
-        Destinations.Where(d => d.EventTypes.Length == 0 || d.EventTypes.Contains(message.Type))
-            .Select(d => new OutboxDelivery
-            {
-                EventId = message.Id,
-                Destination = d.Name,
-                Status = message.Status,
-                Attempts = message.Attempts,
-                NextAttemptAtUtc = message.NextAttemptAtUtc,
-                LastError = message.LastError
-            });
-
     public int PollingIntervalSeconds { get; set; } = 2;
 
     public int BatchSize { get; set; } = 20;
@@ -31,6 +19,27 @@ public sealed class OutboxOptions
     public int InitialRetryDelaySeconds { get; set; } = 2;
 
     public int MaxRetryDelaySeconds { get; set; } = 900;
+
+    public IEnumerable<OutboxDelivery> DeliveriesFor(
+        OutboxMessageEntity message)
+    {
+        return Destinations
+            .Where(destination =>
+                destination.EventTypes.Length == 0
+                || destination.EventTypes.Contains(
+                    message.Type,
+                    StringComparer.Ordinal))
+            .Select(destination => new OutboxDelivery
+            {
+                EventId = message.Id,
+                Destination = destination.Name,
+                DestinationUrl = destination.Url,
+                Status = OutboxStatuses.Pending,
+                Attempts = 0,
+                NextAttemptAtUtc = message.NextAttemptAtUtc,
+                LastError = null
+            });
+    }
 }
 
 public sealed class OutboxDestinationOptions

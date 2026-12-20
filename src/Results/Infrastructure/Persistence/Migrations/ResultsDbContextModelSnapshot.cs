@@ -304,6 +304,10 @@ namespace MathTournament.ResultsService.Infrastructure.Persistence.Migrations
                     b.Property<int>("Attempts")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("DestinationUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("LastError")
                         .HasColumnType("TEXT");
 
@@ -321,7 +325,7 @@ namespace MathTournament.ResultsService.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("Status", "Destination", "NextAttemptAtUtc");
 
-                    b.ToTable("OutboxDeliveries");
+                    b.ToTable("OutboxDeliveries", (string)null);
                 });
 
             modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.OutboxMessageEntity", b =>

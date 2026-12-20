@@ -13,41 +13,105 @@ public sealed class OutboxPublisher(
     IOptions<OutboxOptions> options,
     ILogger<OutboxPublisher> logger)
 {
-    public async Task RestoreRoutesAsync(CancellationToken cancellationToken)
+    public async Task RestoreRoutesAsync(
+        CancellationToken cancellationToken)
     {
-        // Legacy envelopes have no recipient-level confirmations.
+        // Восстанавливаем маршруты для старых событий,
+        // у которых ещё нет индивидуальных записей доставки.
         while (true)
         {
             var legacy = await db.OutboxMessages
-                .Where(m => m.Status != OutboxStatuses.Published &&
-                    !db.OutboxDeliveries.Any(d => d.EventId == m.Id))
-                .Take(100).ToListAsync(cancellationToken);
-            if (legacy.Count == 0) break;
+                .Where(message =>
+                    message.Status != OutboxStatuses.Published
+                    && !db.OutboxDeliveries.Any(
+                        delivery => delivery.EventId == message.Id))
+                .OrderBy(message => message.CreatedAtUtc)
+                .Take(100)
+                .ToListAsync(cancellationToken);
+
+            if (legacy.Count == 0)
+            {
+                break;
+            }
+
             foreach (var message in legacy)
+            {
                 db.AssignRoutes(message, options.Value);
+            }
+
             await db.SaveChangesAsync(cancellationToken);
             db.ChangeTracker.Clear();
         }
 
-        // A removed recipient must remain addressable by its original name.
-        var names = options.Value.Destinations.Select(d => d.Name).ToArray();
+        var configuredDestinations = options.Value.Destinations
+            .ToDictionary(
+                destination => destination.Name,
+                StringComparer.Ordinal);
+
+        // Обновляем только старые записи без сохранённого URL.
+        // Уже сохранённый адрес никогда не перезаписываем.
         while (true)
         {
-            var ids = await db.OutboxDeliveries
-                .Where(d => d.Status == OutboxStatuses.Pending && !names.Contains(d.Destination))
-                .Select(d => d.EventId).Distinct().Take(100).ToListAsync(cancellationToken);
-            if (ids.Count == 0) break;
-            var rows = await db.OutboxDeliveries.Include(d => d.Message)
-                .Where(d => ids.Contains(d.EventId)).ToListAsync(cancellationToken);
-            foreach (var group in rows.GroupBy(d => d.EventId))
+            var rows = await db.OutboxDeliveries
+                .Where(delivery =>
+                    delivery.Status == OutboxStatuses.Pending
+                    && (
+                        delivery.DestinationUrl == null
+                        || !configuredDestinations.Keys.Contains(
+                            delivery.Destination)))
+                .OrderBy(delivery => delivery.NextAttemptAtUtc)
+                .Take(100)
+                .ToListAsync(cancellationToken);
+
+            if (rows.Count == 0)
             {
-                foreach (var row in group.Where(d => d.Status == OutboxStatuses.Pending && !names.Contains(d.Destination)))
-                {
-                    row.Status = OutboxStatuses.DeadLetter;
-                    row.LastError = $"Missing destination '{row.Destination}'.";
-                }
-                OutboxDelivery.Summarize(group.First().Message, group.ToList());
+                break;
             }
+
+            foreach (var delivery in rows)
+            {
+                if (!configuredDestinations.TryGetValue(
+                        delivery.Destination,
+                        out var destination))
+                {
+                    delivery.Status = OutboxStatuses.DeadLetter;
+                    delivery.LastError =
+                        $"Missing destination '{delivery.Destination}'.";
+                    continue;
+                }
+
+                if (string.IsNullOrWhiteSpace(delivery.DestinationUrl))
+                {
+                    delivery.DestinationUrl = destination.Url;
+                }
+            }
+
+            var eventIds = rows
+                .Select(row => row.EventId)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+
+            var messages = await db.OutboxMessages
+                .Where(message => eventIds.Contains(message.Id))
+                .ToDictionaryAsync(
+                    message => message.Id,
+                    StringComparer.Ordinal,
+                    cancellationToken);
+
+            var deliveriesByEvent = await db.OutboxDeliveries
+                .Where(delivery => eventIds.Contains(delivery.EventId))
+                .ToListAsync(cancellationToken);
+
+            foreach (var group in deliveriesByEvent.GroupBy(
+                        delivery => delivery.EventId,
+                        StringComparer.Ordinal))
+            {
+                if (messages.TryGetValue(group.Key, out var message))
+                {
+                    OutboxDelivery.Summarize(message, group.ToList());
+                }
+            }
+
             await db.SaveChangesAsync(cancellationToken);
             db.ChangeTracker.Clear();
         }
@@ -104,32 +168,40 @@ public sealed class OutboxPublisher(
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(options.Value.AttemptTimeoutSeconds, 1, 120)));
-            var destination = options.Value.Destinations.SingleOrDefault(d => d.Name == delivery.Destination)
-                ?? throw new InvalidOperationException($"Missing destination '{delivery.Destination}'.");
-            if (!Uri.TryCreate(
-                    destination.Url,
-                    UriKind.Absolute,
-                    out var uri)
-                || (uri.Scheme != Uri.UriSchemeHttp
-                    && uri.Scheme != Uri.UriSchemeHttps))
-            {
-                throw new InvalidOperationException(
-                    $"Invalid Outbox URL for destination '{destination.Name}'.");
-            }
+        var destination = options.Value.Destinations
+            .SingleOrDefault(d => d.Name == delivery.Destination)
+            ?? throw new InvalidOperationException(
+                $"Missing destination '{delivery.Destination}'.");
 
-            if (!uri.IsLoopback
-                && uri.Scheme != Uri.UriSchemeHttps)
-            {
-                throw new InvalidOperationException(
-                    $"Destination '{destination.Name}' must use HTTPS outside loopback.");
-            }
+        if (string.IsNullOrWhiteSpace(delivery.DestinationUrl))
+        {
+            throw new InvalidOperationException(
+                $"Delivery URL is missing for '{delivery.Destination}'.");
+        }
 
-            if (!uri.IsLoopback
-                && string.IsNullOrWhiteSpace(destination.BearerToken))
-            {
-                throw new InvalidOperationException(
-                    $"Destination '{destination.Name}' requires a Bearer token.");
-            }
+        if (!Uri.TryCreate(
+                delivery.DestinationUrl,
+                UriKind.Absolute,
+                out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp
+                && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new InvalidOperationException(
+                $"Invalid Outbox URL for destination '{delivery.Destination}'.");
+        }
+
+        if (!uri.IsLoopback && uri.Scheme != Uri.UriSchemeHttps)
+        {
+            throw new InvalidOperationException(
+                $"Destination '{delivery.Destination}' must use HTTPS outside loopback.");
+        }
+
+        if (!uri.IsLoopback
+            && string.IsNullOrWhiteSpace(destination.BearerToken))
+        {
+            throw new InvalidOperationException(
+                $"Destination '{delivery.Destination}' requires a Bearer token.");
+        }
 
             using var request =
                 new HttpRequestMessage(HttpMethod.Post, uri);
