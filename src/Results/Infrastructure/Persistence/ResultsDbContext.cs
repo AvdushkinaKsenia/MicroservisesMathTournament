@@ -1,3 +1,4 @@
+
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using MathTournament.ResultsService.Infrastructure.Outbox;
@@ -189,7 +190,6 @@ public sealed class ResultsDbContext(
         var entity = modelBuilder.Entity<TournamentTeamEntity>();
 
         entity.ToTable("TournamentTeams");
-
         entity.HasKey(x => new { x.TournamentId, x.TeamId });
 
         entity.Property(x => x.TournamentId).HasMaxLength(200);
@@ -229,7 +229,6 @@ public sealed class ResultsDbContext(
         var entity = modelBuilder.Entity<GameWindowEntity>();
 
         entity.ToTable("GameWindows");
-
         entity.HasKey(x => new { x.TournamentId, x.GameId });
 
         entity.Property(x => x.TournamentId).HasMaxLength(200);
@@ -250,7 +249,6 @@ public sealed class ResultsDbContext(
         var entity = modelBuilder.Entity<GameClosureEntity>();
 
         entity.ToTable("GameClosures");
-
         entity.HasKey(x => x.Id);
 
         entity.Property(x => x.TournamentId).HasMaxLength(200).IsRequired();
@@ -278,7 +276,6 @@ public sealed class ResultsDbContext(
         var entity = modelBuilder.Entity<ScoresSnapshotEntity>();
 
         entity.ToTable("ScoresSnapshots");
-
         entity.HasKey(x => new { x.TournamentId, x.GameId });
 
         entity.Property(x => x.TournamentId).HasMaxLength(200);
