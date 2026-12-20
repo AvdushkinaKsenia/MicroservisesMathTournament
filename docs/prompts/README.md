@@ -41,6 +41,7 @@
 - [Комплексная доработка после ревью Results, Scores и интеграции](integration/06-cross-service-review-followup.md) — PR №8, №9 и №10.
 - [Независимая доставка Results, снимок зачёта и WinnerDetermined](integration/07-results-review-and-delivery.md)
 - [Дополнительная проверка отказоустойчивости Outbox Results](integration/08-results-outbox-reliability.md)
+- [Tournament и эксплуатационные сценарии](integration/09-operational-scenarios.md)
 
 ## Документация
 
