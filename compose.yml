@@ -43,7 +43,7 @@ services:
       - "127.0.0.1:5101:8443"
     healthcheck:
       <<: *probe
-      test: ["CMD", "curl", "-fsS", "--cacert", "/tls/ca.crt", "https://tournament:8443/health"]
+      test: ["CMD", "curl", "-fsS", "--cacert", "/tls/ca.crt", "https://tournament:8443/health/ready"]
   scores:
     image: math-stand/scores:local
     restart: unless-stopped

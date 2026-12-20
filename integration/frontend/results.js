@@ -127,10 +127,136 @@ function selectTournament() {
     let officialLoading = false;
     let officialFailures = 0;
 
+    const review = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = 'Разбор заданий';
+    const panel = document.createElement('div');
+    review.append(summary, panel);
+    section.append(review);
+    let reviewTimer, redrawReview, loadingReview = false;
+    const published = new Map();
+
+    function choose(title, values) {
+        const label = document.createElement('label');
+        label.append(title + ' ');
+        const select = document.createElement('select');
+        for (const [value, name] of values) select.add(new Option(name, value));
+        label.append(select);
+        panel.append(label);
+        return select;
+    }
+
+    async function openReview() {
+        clearTimeout(reviewTimer);
+        if (!review.open || loadingReview || signal.aborted) return;
+        loadingReview = true;
+        redrawReview = null;
+        panel.replaceChildren();
+        const retry = document.createElement('button');
+        retry.className = 'button secondary';
+        retry.textContent = 'Обновить разбор';
+        retry.onclick = openReview;
+        try {
+            const response = await fetch('/tournaments/' + id, { credentials: 'omit', cache: 'no-store',
+                signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) });
+            if (!response.ok) throw new Error();
+            const info = await response.json();
+            if (signal.aborted || !review.open) return;
+            const server = Date.parse(response.headers.get('Date'));
+            const baseline = performance.now();
+            const games = info.games.filter(g => g.solutionsClosed);
+            if (!games.length) {
+                paragraph(panel, 'Эталоны появятся после закрытия приёма решений.');
+                panel.append(retry);
+                return;
+            }
+            const game = choose('Игра', games.map(g => [g.id, g.type + ' · ' + g.id]));
+            game.value = games.at(-1).id;
+            const team = choose('Команда', info.teams.map(t => [t.id, t.name]));
+            const errors = document.createElement('input');
+            errors.type = 'checkbox';
+            const filter = document.createElement('label');
+            filter.append(errors, ' Только ошибки');
+            const deadline = document.createElement('p');
+            const output = document.createElement('div');
+            panel.append(filter, retry, deadline, output);
+            const tick = () => {
+                clearTimeout(reviewTimer);
+                if (!review.open || signal.aborted) return;
+                const current = games.find(g => g.id === game.value);
+                const left = Math.ceil((Date.parse(current.appealsDue) - server - performance.now() + baseline) / 1000);
+                deadline.textContent = current.appealsClosed || left <= 0 ? 'Срок апелляций истёк.' :
+                    Number.isFinite(left) ? 'На апелляции осталось ' + Math.floor(left / 60) + ' мин ' + left % 60 + ' с' :
+                    'Апелляции до ' + new Date(current.appealsDue).toLocaleString();
+                if (left > 0 && !current.appealsClosed) reviewTimer = setTimeout(tick, 1000);
+            };
+            let sequence = 0;
+            const drawReview = async () => {
+                if (!review.open || signal.aborted) return;
+                const request = ++sequence;
+                const key = game.value;
+                output.replaceChildren();
+                if (!published.has(key)) {
+                    const path = '/tournaments/' + id + '/games/' + encodeURIComponent(key) + '/answers';
+                    published.set(key, fetch(path, { credentials: 'omit',
+                        signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) }).then(r => {
+                        if (!r.ok) throw new Error();
+                        return r.json();
+                    }).catch(() => { published.delete(key); return null; }));
+                }
+                const answers = await published.get(key);
+                if (signal.aborted || !review.open || request !== sequence || !output.isConnected) return;
+                if (!answers) return paragraph(output, 'Не удалось получить эталоны. Обновите разбор.');
+                const rows = scoresUnavailable ? null : board?.games.find(g => g.gameId === key)?.rows;
+                const current = rows?.find(r => r.teamId === team.value);
+                errors.disabled = !current;
+                if (!current) paragraph(output, 'Результаты команды пока недоступны. Показаны все эталоны.');
+                const items = [];
+                for (const answer of answers) {
+                    const task = current?.tasks.find(t => t.taskId === answer.id);
+                    if (current && errors.checked && !['Incorrect','AppealRejected'].includes(task?.status)) continue;
+                    const detail = document.createElement('details');
+                    const title = document.createElement('summary');
+                    title.textContent = answer.id;
+                    detail.append(title);
+                    paragraph(detail, answer.statement);
+                    items.push([detail, answer.reference, taskStatuses[task?.status], task?.points]);
+                }
+                if (items.length) table(output, 'Ответы команды', ['Задание', 'Эталон', 'Результат', 'Баллы'], items);
+                else paragraph(output, 'Ошибочных решений нет.');
+                if (!rows?.length) return;
+                const totals = new Map(answers.map(a => [a.id, [0,0,0,0]]));
+                for (const row of rows) for (const task of row.tasks) {
+                    const counts = totals.get(task.taskId);
+                    if (!counts || task.status === 'NotSubmitted') continue;
+                    counts[0]++;
+                    if (['Correct','AppealUpheld'].includes(task.status)) counts[1]++;
+                    if (task.status === 'AppealUpheld') counts[2]++;
+                    if (task.status === 'AppealRejected') counts[3]++;
+                }
+                table(output, 'Статистика игры', ['Задание','Сдано','Верно','Неверно','Не сдано','Успех среди сданных','Апелляции приняты','Отклонены'],
+                    [...totals].map(([task, [sent, ok, yes, no]]) =>
+                        [task, sent, ok, sent-ok, rows.length-sent, sent ? Math.round(ok*100/sent)+'%' : '—', yes, no]));
+            };
+            redrawReview = drawReview;
+            game.onchange = () => { tick(); drawReview(); };
+            team.onchange = errors.onchange = drawReview;
+            tick();
+            void drawReview();
+        } catch {
+            if (!signal.aborted) {
+                paragraph(panel, 'Tournament временно недоступен.');
+                panel.append(retry);
+            }
+        } finally { loadingReview = false; }
+    }
+    review.ontoggle = openReview;
+
     function setMode(mode) {
         const previouslyUnavailable = scoresUnavailable;
         scoresUnavailable = mode === 'unavailable';
         if (!previouslyUnavailable && scoresUnavailable) refreshOfficial();
+        if (scoresUnavailable !== previouslyUnavailable) redrawReview?.();
         if (connection.dataset.mode === mode) return;
         connection.dataset.mode = mode;
         connection.textContent = connectionLabels[mode];
@@ -154,6 +280,7 @@ function selectTournament() {
             table(live, game.gameId, labels, rows);
         }
 
+        redrawReview?.();
         refreshOfficialAfterChange();
     }
 
@@ -349,6 +476,8 @@ function selectTournament() {
     void poll();
     cleanup = () => {
         session.abort();
+        clearTimeout(reviewTimer);
+        review.remove();
         stream?.close();
         stopPolling();
         clearTimeout(streamTimer);

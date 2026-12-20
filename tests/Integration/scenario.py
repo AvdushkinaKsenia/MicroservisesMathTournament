@@ -62,7 +62,7 @@ class Stand:
 
     def healthy(self, service):
         try:
-            status, _ = self.call(service, "/health/ready" if service == "results" else "/health")
+            status, _ = self.call(service, "/health/ready" if service in ("tournament", "results") else "/health")
             return status == 200
         except (URLError, OSError):
             return False
@@ -192,8 +192,11 @@ class Stand:
     def game(self, number, edge):
         game = f"g{number}"
         self.state()
+        began = time.monotonic()
         self.command(f"/games/{game}/start", "start-" + game)
         attempt = wait("Saga success", lambda: self.phase(game, "Succeeded"))
+        saga = time.monotonic() - began
+        assert self.call("tournament", f"{self.path}/games/{game}/answers")[0] == 404
         with self.open(edge, self.score_route(edge) + "/stream", timeout=25) as stream:
             assert stream.status == 200 and "text/event-stream" in stream.headers["Content-Type"]
             before = self.next_snapshot(stream, predicate=lambda snapshot:
@@ -206,10 +209,13 @@ class Stand:
             code, board = self.call(edge, self.score_route(edge))
             assert code == 200 and board["version"] >= before["version"]
             assert self.cache_hits() > hits
+            sent = time.monotonic()
             wait("Simulator fixture accepted", lambda: self.fixture(game), 12)
             wait("Simulator fixture accepted", lambda: self.fixture(game), 12)
             snapshot = self.next_snapshot(stream, before["version"])
             assert snapshot["version"] > before["version"]
+            print(f"TIMING {game} Saga {saga:.3f}s, fixture to SSE {time.monotonic()-sent:.3f}s, "
+                  f"cache hits delta {self.cache_hits()-hits}", flush=True)
 
         scored = wait("public Scores snapshot with closed windows and points", lambda: self.scored(number))
         assert [row["score"] for row in scored["rows"]] == [7, 2], scored
@@ -312,6 +318,14 @@ def verify_results_in_browser(stand, *, complete):
                 assert sum(url.endswith("/standings") for url in official_requests) == 1, official_requests
                 for game in games:
                     assert sum(url.endswith(f"/games/{game}/results") for url in official_requests) == 1
+                section.get_by_text("Разбор заданий", exact=True).click()
+                review = section.get_by_role("table", name="Ответы команды")
+                expect(review.get_by_text("Answer", exact=True)).to_have_count(2)
+                section.get_by_label("Команда", exact=True).select_option("b")
+                section.get_by_label("Только ошибки").check()
+                expect(review.get_by_text("Answer", exact=True)).to_have_count(1)
+                expect(section.get_by_role("table", name="Статистика игры")).to_contain_text("50%")
+                print("PASS: reference answers, error filter and submission statistics", flush=True)
                 observed = len(official_requests)
                 page.wait_for_timeout(5500)
                 assert len(official_requests) == observed, official_requests
@@ -479,6 +493,13 @@ def main(args, *, restart=None):
         missing = stand.call("results", "/api" + stand.path + "/standings")
         assert missing[0] == 404, missing
         print("PASS: Results readiness and SQLite schema query", flush=True)
+    def saga_totals():
+        status, metrics = stand.call("tournament", "/metrics", token="OPERATOR_TOKEN")
+        assert status == 200
+        values = dict(line.split() for line in metrics.decode().splitlines() if line.startswith("tournament_saga_"))
+        return tuple(int(values[f"tournament_saga_{key}_total"]) for key in ("succeeded", "compensated"))
+
+    successes, compensations = saga_totals()
     stand.prepare()
     stand.verify_cap_and_saga()
     edge = "frontend" if args.frontend else "scores"
@@ -505,7 +526,9 @@ def main(args, *, restart=None):
     if args.browser:
         verify_results_in_browser(stand, complete=False)
         verify_official_when_scores_is_late(stand, offline=False)
+    game_start = time.monotonic()
     stand.game(2, edge)
+    scored_at = time.monotonic()
     wait("GameFinalized reaches Tournament for second game", lambda: stand.game_finalized(2))
     wait("WinnerDetermined reaches Tournament", lambda: stand.state()["status"] == "Completed")
     path = "/api" + stand.path + "/standings"
@@ -524,6 +547,11 @@ def main(args, *, restart=None):
     print("PASS: Tournament completed and Scores accepted accumulated scores 200/196 and placement points 100/98",
           flush=True)
     assert board["winnerTeamIds"] == ["a"]
+    print(f"TIMING second game to winner {time.monotonic()-game_start:.3f}s, "
+          f"observed Scored/Finalized to winner {time.monotonic()-scored_at:.3f}s", flush=True)
+    assert saga_totals() == (successes + 2, compensations + 1)
+    if args.frontend:
+        assert stand.call("frontend", "/metrics")[0] == 404
     if args.frontend:
         assert stand.call("frontend", "/results-api" + path) == (200, official)
     if restart:

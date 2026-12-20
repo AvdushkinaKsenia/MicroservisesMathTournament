@@ -1,3 +1,15 @@
+.scoreboard-results > details {
+    margin: 16px 0;
+    padding: 14px;
+    background: white;
+    border: 1px solid #e1e8ef;
+    border-radius: 10px;
+}
+.scoreboard-results summary { cursor: pointer; font-weight: 600; }
+.scoreboard-results label { display: inline-flex; gap: 8px; align-items: center; margin: 12px 12px 0 0; }
+.scoreboard-results select { max-width: 100%; padding: 6px; }
+.scoreboard-results input[type=checkbox] { width: auto; height: auto; }
+
 .scoreboard-results {
     margin: 24px 0;
 }

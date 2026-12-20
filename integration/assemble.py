@@ -4,7 +4,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent
 REVISIONS = {
-    "service/tournament": "5f684a0764fb8b18a114be67ba3bcc5dca5d1f36",
+    "service/tournament": "723528b6f33526d2a12ce3e55a29c7791f3d3408",
     "service/scores": "21aaf4f573ad5f83d535656fb027d573a31951b2",
     "feature/serviceResults": "891241d8c4bbce1cddc41592a25665b900a4cc68",
 }

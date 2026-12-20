@@ -43,6 +43,11 @@ jobs:
           dotnet test tests/Tournament.UnitTests --no-build
           python3 -B tests/Integration/test_sse_deadline.py
           python3 -B tests/tournament_http.py
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            python3 -B tests/Integration/load_tournament.py
+          else
+            python3 -B tests/Integration/load_tournament.py --quick
+          fi
           python3 -B tests/tournament_saga.py
           python3 -B tests/tournament_results.py
           python3 -B tests/tournament_operations.py
@@ -81,6 +86,8 @@ jobs:
           stand=(docker compose --env-file integration/.stand/.env -f compose.yml -f compose.demo.yml --profile demo --profile results)
           "${stand[@]}" up -d --wait
           "${RUNNER_TEMP}/integration-browser/bin/python" tests/Integration/scenario.py --frontend --full --browser --restart-command "${stand[@]}" restart
+      - name: Verify offline backup and isolated restore
+        run: python3 -B tests/Integration/check_restore.py
       - name: Show stand logs on failure
         if: failure()
         run: |
