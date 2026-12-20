@@ -17,6 +17,48 @@ namespace MathTournament.ResultsService.Infrastructure.Persistence.Migrations
 #pragma warning disable 612, 618
             modelBuilder.HasAnnotation("ProductVersion", "10.0.15");
 
+            modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.GameClosureEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("DeadlineUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GameId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("ReceivedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SourceEventId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TournamentId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("WindowType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SourceEventId");
+
+                    b.HasIndex("TournamentId", "GameId", "WindowType")
+                        .IsUnique();
+
+                    b.ToTable("GameClosures", (string)null);
+                });
+
             modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.GameProjectionEntity", b =>
                 {
                     b.Property<string>("TournamentId")
@@ -103,6 +145,34 @@ namespace MathTournament.ResultsService.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("GameResults", (string)null);
+                });
+
+            modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.GameWindowEntity", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GameId")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("AppealsDueUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("SolutionsDueUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "GameId");
+
+                    b.HasIndex("AppealsDueUtc");
+
+                    b.HasIndex("SolutionsDueUtc");
+
+                    b.ToTable("GameWindows", (string)null);
                 });
 
             modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.InboxMessageEntity", b =>
@@ -324,6 +394,42 @@ namespace MathTournament.ResultsService.Infrastructure.Persistence.Migrations
                     b.ToTable("OutboxMessages", (string)null);
                 });
 
+            modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.ScoresSnapshotEntity", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GameId")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("ConfirmedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Fingerprint")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PayloadJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SourceEventId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "GameId");
+
+                    b.HasIndex("ConfirmedAtUtc");
+
+                    b.HasIndex("SourceEventId");
+
+                    b.ToTable("ScoresSnapshots", (string)null);
+                });
+
             modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.TournamentProjectionEntity", b =>
                 {
                     b.Property<string>("TournamentId")
@@ -404,6 +510,61 @@ namespace MathTournament.ResultsService.Infrastructure.Persistence.Migrations
                     b.ToTable("TournamentStandings", (string)null);
                 });
 
+            modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.TournamentTeamEntity", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TeamId")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "TeamId");
+
+                    b.HasIndex("TeamId");
+
+                    b.ToTable("TournamentTeams", (string)null);
+                });
+
+            modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.GameClosureEntity", b =>
+                {
+                    b.HasOne("MathTournament.ResultsService.Infrastructure.Persistence.GameProjectionEntity", "Game")
+                        .WithMany("Closures")
+                        .HasForeignKey("TournamentId", "GameId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Game");
+                });
+
+            modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.GameProjectionEntity", b =>
+                {
+                    b.HasOne("MathTournament.ResultsService.Infrastructure.Persistence.TournamentProjectionEntity", "Tournament")
+                        .WithMany("Games")
+                        .HasForeignKey("TournamentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Tournament");
+                });
+
+            modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.GameWindowEntity", b =>
+                {
+                    b.HasOne("MathTournament.ResultsService.Infrastructure.Persistence.GameProjectionEntity", "Game")
+                        .WithOne("Window")
+                        .HasForeignKey("MathTournament.ResultsService.Infrastructure.Persistence.GameWindowEntity", "TournamentId", "GameId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Game");
+                });
+
             modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.OutboxDelivery", b =>
                 {
                     b.HasOne("MathTournament.ResultsService.Infrastructure.Persistence.OutboxMessageEntity", "Message")
@@ -413,6 +574,44 @@ namespace MathTournament.ResultsService.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("Message");
+                });
+
+            modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.ScoresSnapshotEntity", b =>
+                {
+                    b.HasOne("MathTournament.ResultsService.Infrastructure.Persistence.GameProjectionEntity", "Game")
+                        .WithOne("ScoresSnapshot")
+                        .HasForeignKey("MathTournament.ResultsService.Infrastructure.Persistence.ScoresSnapshotEntity", "TournamentId", "GameId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Game");
+                });
+
+            modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.TournamentTeamEntity", b =>
+                {
+                    b.HasOne("MathTournament.ResultsService.Infrastructure.Persistence.TournamentProjectionEntity", "Tournament")
+                        .WithMany("Teams")
+                        .HasForeignKey("TournamentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Tournament");
+                });
+
+            modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.GameProjectionEntity", b =>
+                {
+                    b.Navigation("Closures");
+
+                    b.Navigation("ScoresSnapshot");
+
+                    b.Navigation("Window");
+                });
+
+            modelBuilder.Entity("MathTournament.ResultsService.Infrastructure.Persistence.TournamentProjectionEntity", b =>
+                {
+                    b.Navigation("Games");
+
+                    b.Navigation("Teams");
                 });
 #pragma warning restore 612, 618
         }
