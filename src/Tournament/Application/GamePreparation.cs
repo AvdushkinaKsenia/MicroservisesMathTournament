@@ -34,6 +34,7 @@ internal sealed class GamePreparation(
             TournamentId = tournament.Id,
             GameId = game.Id,
             Number = (previous?.Number ?? 0) + 1,
+            StartedAt = clock.GetUtcNow(),
             DeadlineUnixMs = deadline.ToUnixTimeMilliseconds()
         };
         game.Attempts.Add(attempt);
@@ -95,7 +96,11 @@ internal sealed class GamePreparation(
         if (kind == ReplyKind.Released)
         {
             if (attempt.ReceiveRelease(resource))
+            {
+                if (attempt.Phase == PreparationPhase.Compensated)
+                    attempt.FinishedAt = clock.GetUtcNow();
                 tournament.Revision++;
+            }
             return;
         }
 
@@ -126,6 +131,7 @@ internal sealed class GamePreparation(
         }
 
         attempt.Succeed();
+        attempt.FinishedAt = clock.GetUtcNow();
         game.Start(clock.GetUtcNow());
         tournament.Revision++;
         EmitStarted(game, attempt, cause);

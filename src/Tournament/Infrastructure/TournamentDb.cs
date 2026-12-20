@@ -5,6 +5,7 @@ namespace MathTournament.TournamentService.Infrastructure;
 
 internal sealed class TournamentDb(DbContextOptions<TournamentDb> options) : DbContext(options)
 {
+    internal DbSet<TeamEdit> TeamEdits => Set<TeamEdit>();
     internal DbSet<Tournament> Tournaments => Set<Tournament>();
     internal DbSet<CommandReceipt> Receipts => Set<CommandReceipt>();
     internal DbSet<OutboxMessage> Outbox => Set<OutboxMessage>();
@@ -24,6 +25,7 @@ internal sealed class TournamentDb(DbContextOptions<TournamentDb> options) : DbC
 
     protected override void OnModelCreating(ModelBuilder model)
     {
+        model.Entity<TeamEdit>().ToTable("team_edits").HasKey(e => new { e.TournamentId, e.Revision });
         var tournament = model.Entity<Tournament>().ToTable("tournaments");
         tournament.HasKey(item => item.Id);
         tournament.Property(item => item.Status).HasConversion<string>();
@@ -104,6 +106,9 @@ internal sealed record OutboxMessage(string Id, string TournamentId, string Dest
     public long NextAttemptUnixMs { get; set; }
     public string? LastError { get; set; }
 }
+
+internal sealed record TeamEdit(string TournamentId, long Revision, string TeamId, string Actor,
+    DateTimeOffset ChangedAt, bool Renamed, bool CaptainChanged, bool RosterChanged);
 
 internal sealed record DeliveryPause(string Destination);
 

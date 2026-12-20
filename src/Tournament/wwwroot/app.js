@@ -24,6 +24,7 @@ const labels = {
     captain_required: 'Команду может зарегистрировать её капитан.',
     exactly_four_distinct_members: 'Укажите четырёх разных участников, включая капитана.',
     team_or_member_already_registered: 'Команда или один из участников уже зарегистрированы.',
+    team_name_taken: 'Такое название уже занято.',
     team_limit_reached: 'Достигнут лимит команд.',
     game_limit_reached: 'Достигнут лимит игр.',
     not_ready_to_publish: 'Для публикации добавьте игру и заполните регламент.',
@@ -324,6 +325,19 @@ function editGame(tournament, game) {
     if (opened) enableGameFields(modalBody);
 }
 
+function editTeam(tournament, team) {
+    const roster = [team.captain, ...team.members.filter(id => id !== team.captain)];
+    const fields = [team.name, ...roster].map((value, i) =>
+        `<label class="field"><span>${['Название', 'ID капитана', 'ID участника 2', 'ID участника 3', 'ID участника 4'][i]}</span>
+         <input required name="entry" value="${escapeHtml(value)}"></label>`).join('');
+    commandModal('Изменить команду', fields, () => {
+        const [name, ...members] = new FormData(form).getAll('entry').map(value => value.trim());
+        return { path: `${tournamentPath(tournament.id)}/teams/${encodeURIComponent(team.id)}`,
+            options: { method: 'PUT', revision: tournament.revision,
+                body: { id: team.id, name, captain: members[0], members } } };
+    }, { success: 'Команда обновлена.', view: 'teams' });
+}
+
 function registerTeam(tournament) {
     const actor = state.account.id;
     commandModal('Зарегистрировать команду', registrationFields(actor), () => ({
@@ -355,6 +369,8 @@ function handleAction(button) {
         });
     }
     if (!editable()) return;
+    if (action === 'edit-team' && tournament.status === 'Registration')
+        return editTeam(tournament, tournament.teams[Number(button.dataset.team)]);
 
     const game = tournament.games.find(item => item.config?.id === button.dataset.gameId)?.config;
     switch (action) {

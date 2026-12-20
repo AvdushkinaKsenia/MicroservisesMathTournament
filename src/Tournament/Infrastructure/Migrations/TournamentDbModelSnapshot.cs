@@ -147,6 +147,9 @@ namespace MathTournament.TournamentService.Infrastructure.Migrations
                     b.Property<string>("Failure")
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTimeOffset?>("FinishedAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<bool>("FormsReleased")
                         .HasColumnType("INTEGER");
 
@@ -163,6 +166,9 @@ namespace MathTournament.TournamentService.Infrastructure.Migrations
 
                     b.Property<bool>("ScoreboardReleased")
                         .HasColumnType("INTEGER");
+
+                    b.Property<DateTimeOffset?>("StartedAt")
+                        .HasColumnType("TEXT");
 
                     b.Property<string>("TournamentId")
                         .IsRequired()
@@ -439,6 +445,39 @@ namespace MathTournament.TournamentService.Infrastructure.Migrations
                     b.HasIndex("TournamentId", "GameKey", "ResolvedAt");
 
                     b.ToTable("result_conflicts", (string)null);
+                });
+
+            modelBuilder.Entity("MathTournament.TournamentService.Infrastructure.TeamEdit", b =>
+                {
+                    b.Property<string>("TournamentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("CaptainChanged")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTimeOffset>("ChangedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("Renamed")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("RosterChanged")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("TeamId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("TournamentId", "Revision");
+
+                    b.ToTable("team_edits", (string)null);
                 });
 
             modelBuilder.Entity("MathTournament.TournamentService.Infrastructure.TournamentOutcome", b =>

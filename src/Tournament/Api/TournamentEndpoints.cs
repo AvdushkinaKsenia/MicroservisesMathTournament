@@ -39,11 +39,16 @@ internal static class TournamentEndpoints
         group.MapGet("", List);
         group.MapGet("/{id}", Get);
         group.MapGet("/{id}/teams", GetTeams);
+        group.MapGet("/{id}/games/{gameId}/answers", Answers);
 
         var organizer = group.MapGroup("").RequireAuthorization(TournamentIdentity.Organizer);
         organizer.MapPost("", async (CreateTournament request, TournamentCommands commands, HttpContext http, CancellationToken ct) =>
             Result(await commands.Create(request, Context(http, requireRevision: false), ct)))
             .Produces<TournamentCommandResponse>(201);
+        organizer.MapPut("/{id}/teams/{teamId}", async (string id, string teamId, TeamRegistration request,
+            TournamentCommands commands, HttpContext http, CancellationToken ct) =>
+            Result(await commands.ReviseTeam(id, teamId, request, Context(http), ct)))
+            .Produces<TournamentCommandResponse>();
         organizer.MapPatch("/{id}", async (string id, UpdateTournament request, TournamentCommands commands,
             HttpContext http, CancellationToken ct) => Result(await commands.Update(id, request, Context(http), ct)))
             .Produces<TournamentCommandResponse>();
@@ -69,6 +74,21 @@ internal static class TournamentEndpoints
         group.MapPost("/{id}/teams", async (string id, TeamRegistration request, TournamentCommands commands,
             HttpContext http, CancellationToken ct) => Result(await commands.Register(id, request, Context(http), ct)))
             .RequireAuthorization(TournamentIdentity.Captain).Produces<TournamentCommandResponse>();
+    }
+
+    private static async Task<IResult> Answers(string id, string gameId, HttpContext http,
+        TournamentDb db, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        RequireValidAuthentication(http);
+        var answers = await db.Set<Game>().AsNoTracking()
+            .Where(g => g.TournamentId == id && g.Id == gameId && g.SolutionsClosed)
+            .Select(g => g.Tasks.OrderBy(t => t.Position)
+                .Select(t => new { t.Id, t.Statement, t.Reference }).ToArray())
+            .SingleOrDefaultAsync(ct);
+        if (answers is null) return Results.NotFound(new ApiError("answers_unavailable"));
+        http.Response.Headers.CacheControl = "public, max-age=3600, immutable";
+        return Results.Ok(answers);
     }
 
     private static async Task<IResult> List(HttpContext http, TournamentDb db, CancellationToken ct,

@@ -195,26 +195,48 @@ def exercise(assembly, dotnet, scratch):
             assert sorted(teams, key=lambda team: team["id"]) == [
                 {"id": "a", "name": "Team A"}, {"id": "b", "name": "Team B"}]
 
+            path = teams_path + "/a"
+            edit = {**team_a, "captain": "captain-c", "members": ["captain-c", "p1", "p2", "p3"],
+                    "name": "New Team"}
+            expect(base, 403, "PUT", path, token=other, key="forbidden", revision=10, body=edit)
+            expect(base, 409, "PUT", path, token=owner, key="name", revision=10,
+                   body={**edit, "name": "team b"}, code="team_name_taken")
+            expect(base, 409, "PUT", path, token=owner, key="occupied", revision=10,
+                   body={**edit, "members": ["captain-c", "p4", "p2", "p3"]},
+                   code="team_or_member_already_registered")
+            for _ in range(2):
+                assert expect(base, 200, "PUT", path, token=owner, key="edit", revision=10, body=edit)["revision"] == 11
+            expect(base, 409, "POST", cup + "/start", token=owner, key="old", revision=10,
+                   code="revision_conflict")
+            assert {"id": "a", "name": "New Team"} in expect(base, 200, "GET", teams_path)
+            assert "captain-c" not in json.dumps(expect(base, 200, "GET", cup))
+            with closing(sqlite3.connect(database)) as db:
+                assert db.execute("SELECT Renamed,CaptainChanged,RosterChanged FROM team_edits").fetchall() == [(1,1,1)]
+            expect(base, 200, "GET", "/health/live")
+            expect(base, 200, "GET", "/health/ready")
+            expect(base, 401, "GET", "/metrics")
             with closing(sqlite3.connect(database)) as db, db:
                 db.execute("CREATE TRIGGER reject_outbox BEFORE INSERT ON outbox "
                            "BEGIN SELECT RAISE(ABORT, 'test write failure'); END")
-            expect(base, 500, "POST", cup + "/start", token=owner, key="start", revision=10,
+            expect(base, 500, "POST", cup + "/start", token=owner, key="start", revision=11,
                    code="internal_error")
-            assert db_state(database) == (("Registration", 10), [], [])
+            assert db_state(database) == (("Registration", 11), [], [])
             with closing(sqlite3.connect(database)) as db, db:
                 db.execute("DROP TRIGGER reject_outbox")
-            started = expect(base, 200, "POST", cup + "/start", token=owner, key="start", revision=10)
-            assert started == {"id": "cup", "status": "Running", "revision": 11}
+            started = expect(base, 200, "POST", cup + "/start", token=owner, key="start", revision=11)
+            assert started == {"id": "cup", "status": "Running", "revision": 12}
             expect(base, 503, "POST", cup + "/games/g1/start", token=owner, key="no-preparation-peers",
-                   revision=11, code="game_preparation_peers_required")
-            expect(base, 409, "PATCH", cup, token=owner, key="locked", revision=11,
+                   revision=12, code="game_preparation_peers_required")
+            expect(base, 409, "PATCH", cup, token=owner, key="locked", revision=12,
                    body={"regulation": "Too late"}, code="tournament_already_started")
 
+            expect(base, 409, "PUT", path, token=owner, key="late", revision=12, body=edit, code="registration_closed")
             state = db_state(database)
-            assert state[0] == ("Running", 11)
+            assert state[0] == ("Running", 12)
             assert len(state[2]) == 1 and json.loads(state[2][0][1]) == started
             assert [destination for destination, _ in state[1]] == ["results", "scores"]
             results_event, scores_event = [json.loads(data) for _, data in state[1]]
+            assert all("captain-c" not in payload and "New Team" in payload for _, payload in state[1])
             assert results_event["type"] == "TournamentStartedForResults"
             assert scores_event["type"] == "TournamentStartedForScores"
             assert results_event["id"] != scores_event["id"]
@@ -225,9 +247,9 @@ def exercise(assembly, dotnet, scratch):
 
             stop(process)
             process, base = launch(dotnet, assembly, scratch, environment, log)
-            assert expect(base, 200, "POST", cup + "/start", token=owner, key="start", revision=10) == started
+            assert expect(base, 200, "POST", cup + "/start", token=owner, key="start", revision=11) == started
             assert db_state(database) == state
-            assert expect(base, 200, "GET", cup)["revision"] == 11
+            assert expect(base, 200, "GET", cup)["revision"] == 12
             document = expect(base, 200, "GET", "/openapi/v1.json")
             assert set(document["paths"]["/tournaments/{id}"]) == {"get", "patch"}
             assert "post" in document["paths"]["/tournaments/{id}/start"]

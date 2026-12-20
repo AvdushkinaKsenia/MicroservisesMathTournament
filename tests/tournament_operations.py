@@ -82,6 +82,10 @@ def exercise_operations(dotnet, assembly, scratch, probe, replies):
             expect(base, 403, "GET", DIAGNOSTICS, token=owner)
             expect(base, 403, "GET", OUTBOX + "/dead-letter", token=tokens["captain-a"])
             expect(base, 403, "POST", "/tournaments", token=operator, key="operator-create", body={})
+            from urllib.request import Request, urlopen
+            with urlopen(Request(base + "/metrics", headers={"Authorization": "Bearer " + operator}), timeout=5) as response:
+                metrics = response.read().decode()
+                assert "tournament_outbox_pending" in metrics and operator not in metrics
             assert expect(base, 200, "GET", "/session", token=operator)["role"] == "Operator"
 
             pause_path = OUTBOX + "/delivery/scores/pause"

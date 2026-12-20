@@ -106,11 +106,11 @@ export function teamsView(tournament, captain) {
     return `<section class="panel"><div class="panel-head"><div>
         <h2>${icon('users')}Команды турнира</h2><p>Зарегистрировано: ${teams.length}</p>
     </div>${action}</div></section>
-    ${teams.length ? `<div class="team-grid">${teams.map(teamCard).join('')}</div>` : `
+    ${teams.length ? `<div class="team-grid">${teams.map((team, i) => teamCard(team, i, status === 'Registration' && !!team.members)).join('')}</div>` : `
         <section class="panel"><div class="empty">${icon('users')}<h3>Команд пока нет</h3></div></section>`}`;
 }
 
-function teamCard(team, index) {
+function teamCard(team, index, editable) {
     const initials = team.name.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase();
     const members = team.members?.map(member => `<div class="member">
         <span class="member-mark">${escapeHtml(member[0]?.toUpperCase())}</span>${escapeHtml(member)}
@@ -119,6 +119,7 @@ function teamCard(team, index) {
     return `<article class="team-card">
         <span class="team-emblem tone-${index % 4}">${escapeHtml(initials)}</span><h3>${escapeHtml(team.name)}</h3>
         <p>4 участника · ${escapeHtml(team.id)}</p>${members}
+        ${editable ? `<button type="button" class="button secondary" data-action="edit-team" data-team="${index}">Изменить команду</button>` : ''}
     </article>`;
 }
 
@@ -142,7 +143,7 @@ export function gamesView(tournament, editable, owner) {
                 ${config.tasks ? `<div class="game-tags">
                     <span>${icon('grid')}Задач: ${config.tasks.length}</span>
                     <span>${icon('clock')}Решения: ${config.solutionSeconds} с</span>
-                    <span>Апелляции: ${config.appealSeconds} с</span>
+                    <span>На апелляции после сдачи: ${config.appealSeconds - config.solutionSeconds} с</span>
                 </div>` : ''}
                 ${game.preparationFailure ? `<p>${escapeHtml(preparationFailures[game.preparationFailure] ?? 'Подготовка не удалась.')}</p>` : ''}
                 ${game.preparationStatus === 'Compensated' ? '<p>Оба резерва освобождены.</p>' : ''}

@@ -90,7 +90,10 @@ def exercise(dotnet, assembly, scratch, probe, replies):
                 event("forms", "FormsReserved", game_id, {"attemptId": attempt_id})
                 return wait_for(lambda: game(game_id), lambda value: value["status"] == "Running", "running game")
 
+            answers = CUP + "/games/g1/answers"
+            expect(base, 404, "GET", answers)
             started = start_game("g1")
+            expect(base, 404, "GET", answers)
             assert not started["solutionsClosed"] and not started["appealsClosed"]
             event("results", "GameFinalized", "g1", first_places, status=401,
                   token=replies["scores"], code="integration_authentication_required")
@@ -119,6 +122,8 @@ def exercise(dotnet, assembly, scratch, probe, replies):
             time.sleep(max(0, (solution_deadline - datetime.now(timezone.utc)).total_seconds()) + 0.1)
             process, base = launch(dotnet, assembly, scratch, environment, log)
             closed_solutions = wait_for(lambda: game("g1"), lambda value: value["solutionsClosed"], "solutions close")
+            assert expect(base, 200, "GET", answers) == [{"id":"task","statement":"Question","reference":"Answer"}]
+            expect(base, 404, "GET", CUP + "/games/g2/answers")
             assert not closed_solutions["appealsClosed"] and closed_solutions["status"] == "Running"
             assert all(datetime.fromisoformat(message["data"]) == solution_deadline
                        for message in delivery("SolutionsClosed", "g1"))
@@ -160,6 +165,7 @@ def exercise(dotnet, assembly, scratch, probe, replies):
 
             stop(process)
             process, base = launch(dotnet, assembly, scratch, environment, log)
+            assert expect(base, 200, "GET", answers)[0]["reference"] == "Answer"
             assert tournament()["revision"] == last["revision"]
             for kind in ("SolutionsClosed", "AppealsClosed"):
                 assert len({msg["id"] for msg in probe.messages(kind)}) == 4, (kind, probe.messages(kind))

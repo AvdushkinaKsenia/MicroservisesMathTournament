@@ -81,7 +81,7 @@ export function gameFields(game) {
         ${input('Название или тип игры', 'type', game?.type, 'text', nameRules)}
         <div class="field-grid">
             ${input('Срок сдачи решений, с', 'solution-seconds', game?.solutionSeconds ?? 300, 'number', 'min="1" max="2147483647" required')}
-            ${input('Срок апелляций, с', 'appeal-seconds', game?.appealSeconds ?? 600, 'number', 'min="1" max="2147483647" required')}
+            ${input('После сдачи решений на апелляции, с', 'appeal-seconds', game ? game.appealSeconds - game.solutionSeconds : 3600, 'number', 'min="0" max="2147483647" required')}
         </div>
         <h3 class="subsection-title">Задачи</h3>
         <div data-rows="task">${(game?.tasks ?? [{}]).map(taskFields).join('')}</div>
@@ -135,7 +135,7 @@ export function readGame(form) {
     const data = new FormData(form);
     return {
         id: value(data, 'game-id'), type: value(data, 'type'), tasks, modifiers: Object.fromEntries(modifiers),
-        solutionSeconds: Number(data.get('solution-seconds')), appealSeconds: Number(data.get('appeal-seconds'))
+        solutionSeconds: Number(data.get('solution-seconds')), appealSeconds: Number(data.get('solution-seconds')) + Number(data.get('appeal-seconds'))
     };
 }
 

@@ -51,6 +51,21 @@ internal sealed class TournamentCommands(
         Change(id, "register", registration, context, tournament => tournament.Register(registration, context.Actor),
             ct, registration: true);
 
+    internal Task<CommandResult> ReviseTeam(string id, string teamId, TeamRegistration edit,
+        CommandContext context, CancellationToken ct) =>
+        Change(id, "revise_team", new { teamId, edit }, context, tournament =>
+        {
+            var team = tournament.Teams.SingleOrDefault(t => t.Id == teamId);
+            Rules.Ensure(team is not null, "team_not_found", 404);
+            var name = team.Name;
+            var captain = team.Captain;
+            var members = team.Members.Select(m => m.Id).ToHashSet();
+            tournament.ReviseTeam(teamId, edit);
+            db.TeamEdits.Add(new TeamEdit(id, tournament.Revision + 1, teamId, context.Actor,
+                DateTimeOffset.UtcNow, name != team.Name, captain != team.Captain,
+                !members.SetEquals(edit.Members!)));
+        }, ct);
+
     internal Task<CommandResult> Start(string id, CommandContext context, CancellationToken ct) =>
         Change(id, "start", null, context, tournament =>
         {

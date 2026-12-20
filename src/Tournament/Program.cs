@@ -54,6 +54,7 @@ app.Services.GetRequiredService<TournamentIdentity[]>();
 await using (var scope = app.Services.CreateAsyncScope())
     await scope.ServiceProvider.GetRequiredService<TournamentDb>().Database.MigrateAsync();
 
+app.MapDiagnostics();
 app.UseExceptionHandler(error => error.Run(async context =>
 {
     var violation = context.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>()?.Error;

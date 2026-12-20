@@ -75,6 +75,7 @@ internal sealed class Tournament
         Rules.Validate(registration);
         Rules.Ensure(!Teams.Any(team => team.Id == registration.Id ||
             team.Members.Any(member => registration.Members!.Contains(member.Id))), "team_or_member_already_registered");
+        UniqueName(registration.Name!, null);
         Rules.Ensure(Teams.Count < 128, "team_limit_reached");
         Teams.Add(new Team
         {
@@ -85,6 +86,28 @@ internal sealed class Tournament
             Members = registration.Members!.Select(id =>
                 new Registration { TournamentId = Id, TeamId = registration.Id!, Id = id }).ToList()
         });
+    }
+
+    private void UniqueName(string name, Team? editing) =>
+        Rules.Ensure(!Teams.Any(t => t != editing && string.Equals(t.Name.Trim(), name.Trim(),
+            StringComparison.OrdinalIgnoreCase)), "team_name_taken");
+
+    internal void ReviseTeam(string teamId, TeamRegistration edit)
+    {
+        Rules.Ensure(Status == TournamentStatus.Registration, "registration_closed");
+        Rules.Ensure(edit.Id == teamId, "team_id_mismatch", 400);
+        Rules.Validate(edit);
+        var team = Teams.SingleOrDefault(t => t.Id == teamId);
+        Rules.Ensure(team is not null, "team_not_found", 404);
+        UniqueName(edit.Name!, team);
+        var roster = edit.Members!;
+        Rules.Ensure(!Teams.Any(t => t != team && t.Members.Any(m => roster.Contains(m.Id))),
+            "team_or_member_already_registered");
+        team.Name = edit.Name!;
+        team.Captain = edit.Captain!;
+        team.Members.RemoveAll(m => !roster.Contains(m.Id));
+        foreach (var member in roster.Except(team.Members.Select(m => m.Id)).ToArray())
+            team.Members.Add(new Registration { TournamentId = Id, TeamId = teamId, Id = member });
     }
 
     public void Start()
@@ -234,8 +257,8 @@ internal sealed class Team
 {
     public required string TournamentId { get; init; }
     public required string Id { get; init; }
-    public required string Name { get; init; }
-    public required string Captain { get; init; }
+    public required string Name { get; set; }
+    public required string Captain { get; set; }
     public List<Registration> Members { get; init; } = [];
 }
 
