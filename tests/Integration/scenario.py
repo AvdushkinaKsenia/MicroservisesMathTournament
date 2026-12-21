@@ -49,7 +49,7 @@ class Stand:
         if body is not None:
             headers["Content-Type"] = "application/json"
         request = Request(self.urls[service] + path, method=method, headers=headers,
-                          data=json.dumps(body).encode() if body is not None else None)
+                          data=body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None)
         try:
             return urlopen(request, context=self.context, timeout=timeout)
         except HTTPError as error:
@@ -62,7 +62,7 @@ class Stand:
 
     def healthy(self, service):
         try:
-            status, _ = self.call(service, "/health/ready" if service in ("tournament", "results") else "/health")
+            status, _ = self.call(service, "/health/ready" if service in ("tournament", "results", "scores", "simulator") else "/health")
             return status == 200
         except (URLError, OSError):
             return False
@@ -87,12 +87,55 @@ class Stand:
                                    token="OPERATOR_TOKEN", body={"reason": "Integration scenario"})
         assert code == 202, (code, response)
 
-    def prepare(self):
+    def replay_after_restart(self):
+        attempt = self.preparation("g1")["attemptId"]
+        route = f"/internal/demo/deliveries/{self.label}/g1/{attempt}"
+        auth = {"token": "SIMULATOR_DELIVERY"}
+        status, events = self.call("simulator", route, **auth)
+        assert status == 200 and events and all(e["status"] == "sent" for e in events), (status, events)
+        ids = [e["id"] for e in reversed(events)]
+        command = uuid.uuid4().hex
+        status, _ = self.call("simulator", route, method="POST",
+                              body={"commandId": command, "eventIds": ids}, **auth)
+        assert status == 202, status
+
+        def confirmed():
+            code, batch = self.call("simulator", route + "/" + command, **auth)
+            assert code == 200 and [row["id"] for row in batch] == ids, (code, batch)
+            return all(row["status"] == "sent" for row in batch)
+
+        wait(f"replay {command} after restart", confirmed)
+        print(f"PASS: Simulator redelivered {len(ids)} events in reverse order after restart", flush=True)
+
+    def verify_game_limit(self):
+        # The normal g1 configuration replaces this draft before publication.
+        limit = 2 * 1024 * 1024
+        game = dict(id="g1", type="Math", solutionSeconds=18, appealSeconds=23,
+                    modifiers={"normal": 1}, tasks=[
+                        dict(id=f"task{i}", statement="Я" * 4096, reference="Ю" * 4096,
+                             correct=7, incorrect=0) for i in range(32)])
+        data = json.dumps(game, ensure_ascii=True).encode("ascii")
+        assert 1024 * 1024 < len(data) < limit
+        route = self.path + "/games/g1"
+        for size, expected in ((limit, 200), (limit + 1, 413)):
+            status, result = self.call("frontend", route, method="PUT", token="ORGANIZER_TOKEN",
+                                       key=f"body-{size}", revision=self.revision, body=data.ljust(size))
+            assert status == expected, (size, status)
+            if status == 200:
+                self.revision = result["revision"]
+        revision = self.revision
+        saved = self.state()
+        assert self.revision == revision and saved["games"][0]["config"] == game
+        print("PASS: gateway accepts 2 MiB game JSON, rejects one extra byte without changing draft", flush=True)
+
+    def prepare(self, *, check_limits=False):
         self.command("", "create", expected=201, body={
             "id": self.label, "name": "Проверка стенда", "starts": "2090-05-01T10:00:00Z",
             "ends": "2090-05-01T18:00:00Z", "regulation": "SharedCompetition",
             "jury": ["east_02", "chair-17", "west_41"], "senior": "chair-17", "isDemo": True,
         })
+        if check_limits:
+            self.verify_game_limit()
         for game in ("g1", "g2"):
             self.command(f"/games/{game}", f"configure-{game}", method="PUT", body={
                 "id": game, "type": "Math", "solutionSeconds": 18, "appealSeconds": 23,
@@ -500,7 +543,7 @@ def main(args, *, restart=None):
         return tuple(int(values[f"tournament_saga_{key}_total"]) for key in ("succeeded", "compensated"))
 
     successes, compensations = saga_totals()
-    stand.prepare()
+    stand.prepare(check_limits=args.frontend)
     stand.verify_cap_and_saga()
     edge = "frontend" if args.frontend else "scores"
     stand.game(1, edge)
@@ -558,6 +601,7 @@ def main(args, *, restart=None):
         restart()
         for service in ("tournament", "scores", "results", "simulator"):
             wait(f"{service} healthy after restart", lambda: stand.healthy(service))
+        stand.replay_after_restart()
         assert stand.call("results", path) == (200, official)
         assert stand.state()["status"] == "Completed"
         assert wait("Scores still shows the official totals after restart", completed_scoreboard) == board

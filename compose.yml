@@ -68,7 +68,7 @@ services:
       - "127.0.0.1:5102:8443"
     healthcheck:
       <<: *probe
-      test: ["CMD", "curl", "-fsS", "--cacert", "/tls/ca.crt", "https://scores:8443/health"]
+      test: ["CMD", "curl", "-fsS", "--cacert", "/tls/ca.crt", "https://scores:8443/health/ready"]
   results:
     image: math-stand/results:local
     profiles: [results]
@@ -126,7 +126,7 @@ services:
       - "127.0.0.1:5104:8443"
     healthcheck:
       <<: *probe
-      test: ["CMD", "curl", "-fsS", "--cacert", "/tls/ca.crt", "https://simulator:8443/health"]
+      test: ["CMD", "curl", "-fsS", "--cacert", "/tls/ca.crt", "https://simulator:8443/health/ready"]
 
   frontend:
     build: integration/frontend

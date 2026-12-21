@@ -59,6 +59,7 @@ jobs:
           python3 -B tests/Scores.Checks/check_simulator.py
           python3 -B tests/Scores.Checks/check_tournament_peer.py
           python3 -B tests/Scores.Checks/check_simulator_replay.py
+          python3 -B tests/Scores.Checks/load_simulator.py --size 10x10 --restart --reorder --deadline 90
           dotnet run --project tests/Results.Checks --no-build
           dotnet test tests/Results.Tests --no-build
           python3 -B tests/results_http.py
