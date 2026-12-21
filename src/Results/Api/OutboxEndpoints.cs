@@ -161,6 +161,8 @@ public static class OutboxEndpoints
 
         foreach (var delivery in failed)
         {
+            if (string.IsNullOrWhiteSpace(delivery.DestinationUrl))
+                delivery.DestinationUrl = options.Value.Destinations.Single(x => x.Name == delivery.Destination).Url;
             delivery.Status = OutboxStatuses.Pending;
             delivery.Attempts = 0;
             delivery.NextAttemptAtUtc = timeProvider.GetUtcNow().UtcDateTime;

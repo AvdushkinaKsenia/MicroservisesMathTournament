@@ -166,6 +166,7 @@ await using (var scope = app.Services.CreateAsyncScope())
         .GetRequiredService<ResultsDbContext>();
 
     await db.Database.MigrateAsync();
+    await LegacyHistory.RestoreAsync(db, app.Lifetime.ApplicationStopping);
     await scope.ServiceProvider.GetRequiredService<OutboxPublisher>()
         .RestoreRoutesAsync(app.Lifetime.ApplicationStopping);
 }

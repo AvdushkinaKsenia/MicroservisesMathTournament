@@ -83,7 +83,23 @@ def verify_delivery(base, database, restart, operator):
         raise AssertionError(f"Delivery deadline exceeded waiting for Tournament {expected}, observed {rows}")
 
     event_id = wait_for("DeadLetter")
-    restart()
+    before = standings(base, "cup-a")
+
+    def legacy_schema():
+        with closing(sqlite3.connect(database)) as conn, conn:
+            conn.execute("ALTER TABLE OutboxDeliveries DROP COLUMN DestinationUrl")
+            for table in ("GameWindows", "GameClosures", "TournamentTeams", "ScoresSnapshots"):
+                conn.execute(f"DROP TABLE {table}")
+            conn.execute("DELETE FROM __EFMigrationsHistory WHERE MigrationId LIKE '20261220%'")
+
+    restart(legacy_schema)
+    with closing(sqlite3.connect(database)) as conn:
+        for table, expected in (("TournamentTeams", 2), ("GameWindows", 2), ("GameClosures", 4), ("ScoresSnapshots", 2)):
+            assert conn.execute(f"SELECT count(*) FROM {table} WHERE TournamentId='cup-a'").fetchone() == (expected,), table
+        assert conn.execute("SELECT count(*) FROM ScoresSnapshots s JOIN Games g USING(TournamentId,GameId) "
+                            "JOIN InboxMessages i ON i.Id=s.SourceEventId WHERE s.TournamentId='cup-a' "
+                            "AND s.PayloadJson=g.ScoresSnapshotJson AND i.Type='ScoresReady'").fetchone() == (2,)
+    assert standings(base, "cup-a") == before
     headers = {"Authorization": "Bearer " + operator}
     path = base + "/ops/outbox/"
     with urlopen(Request(path + "dead-letter", headers=headers), timeout=5) as response:
@@ -176,6 +192,11 @@ def exercise(base, tokens, database, restart):
     send("cup-restart", "SolutionsClosed", "g1", SOLUTIONS)
     send("cup-restart", "AppealsClosed", "g1", APPEALS)
     original = wait_game("cup-restart", "g1")
+    for kind, data in [("GameStartedForResults", {"solutionsDue": NOW, "appealsDue": APPEALS}),
+                       ("GameStartedForResults", {"solutionsDue": SOLUTIONS, "appealsDue": SOLUTIONS}),
+                       ("SolutionsClosed", NOW), ("AppealsClosed", SOLUTIONS)]:
+        inbox_state(send("cup-restart", kind, "g1", data), lambda row: row[0] == "Quarantined")
+    inbox_state(send("cup-restart", "SolutionsClosed", "g1", SOLUTIONS), lambda row: row[0] == "Processed")
     equivalent = {"appliedVerdicts": ["v2", "v1"],
                   "rows": [{"score": 3.0, "teamId": "b"}, {"score": 7.0, "teamId": "a"}]}
     send("cup-restart", "ScoresReady", "g1", equivalent, "scores", 2, event_id=pending, expected=200)
@@ -260,10 +281,12 @@ if __name__ == "__main__":
                 return subprocess.Popen([os.environ.get("DOTNET_HOST_PATH", "dotnet"), str(dll), "--urls", base],
                                         cwd=dll.parent, env=env, stdout=log, stderr=subprocess.STDOUT)
 
-            def restart():
+            def restart(offline=None):
                 global process
                 process.kill()
                 process.wait(timeout=15)
+                if offline:
+                    offline()
                 process = start()
                 wait_ready(process, base)
 

@@ -207,6 +207,11 @@ public sealed class EventProcessor(
 
         if (exists)
         {
+            var window = await db.GameWindows.SingleOrDefaultAsync(
+                x => x.TournamentId == message.TournamentId && x.GameId == message.GameId, cancellationToken);
+            if (window is null || window.SolutionsDueUtc != payload.SolutionsDue.UtcDateTime
+                || window.AppealsDueUtc != payload.AppealsDue.UtcDateTime)
+                return EventProcessingResult.Invalid("Game deadlines conflict with the accepted start.");
             return EventProcessingResult.Success();
         }
 
@@ -268,6 +273,11 @@ public sealed class EventProcessor(
             return EventProcessingResult.Pending(
                 "Waiting for GameStartedForResults.");
         }
+
+        var window = await db.GameWindows.SingleOrDefaultAsync(
+            x => x.TournamentId == message.TournamentId && x.GameId == message.GameId, cancellationToken);
+        if (window is null || deadline.UtcDateTime != (solutionsWindow ? window.SolutionsDueUtc : window.AppealsDueUtc))
+            return EventProcessingResult.Invalid("Closure deadline conflicts with the accepted start.");
 
         var windowType = solutionsWindow
             ? GameClosureTypes.Solutions
@@ -368,7 +378,9 @@ public sealed class EventProcessor(
                 "ScoresReady must contain exactly one row for every tournament team.");
         }
 
-        if (game.ScoresReady)
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var previous = game.ScoresReady;
+        if (previous)
         {
             using var accepted = JsonDocument.Parse(game.ScoresSnapshotJson!);
 
@@ -380,13 +392,15 @@ public sealed class EventProcessor(
         }
         else
         {
-            var rawSnapshot = data.GetRawText();
-            var now = timeProvider.GetUtcNow().UtcDateTime;
-
-            game.ScoresSnapshotJson = rawSnapshot;
+            game.ScoresSnapshotJson = data.GetRawText();
             game.ScoresReady = true;
             game.UpdatedAtUtc = now;
+        }
 
+        if (!previous || !await db.ScoresSnapshots.AnyAsync(
+                x => x.TournamentId == message.TournamentId && x.GameId == message.GameId, cancellationToken))
+        {
+            var rawSnapshot = game.ScoresSnapshotJson!;
             db.ScoresSnapshots.Add(new ScoresSnapshotEntity
             {
                 TournamentId = message.TournamentId,

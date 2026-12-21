@@ -210,6 +210,9 @@ public sealed class ResultsProcessingTests
                 var game = await secondDb.Games
                     .SingleAsync(x => x.GameId == GameId);
 
+                var restored = await secondDb.ScoresSnapshots.SingleAsync();
+                Assert.Equal(ScoresData, restored.PayloadJson);
+                Assert.Equal(message.Id, restored.SourceEventId);
                 Assert.True(game.ScoresReady);
                 Assert.True(game.Finalized);
                 Assert.Equal("Finalized", game.Status);
