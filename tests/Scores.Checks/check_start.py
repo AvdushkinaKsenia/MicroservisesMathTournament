@@ -32,10 +32,11 @@ with running() as (host, peer):
     assert attempts[0][0] == attempts[1][0] and attempts[0][1] is None and attempts[1][1] == 202
     assert attempts[1][0]["type"] == "ScoreboardReserved" and attempts[1][0]["data"]["attemptId"] == "attempt"
 
+    zero_matrix = {team: {task: dict(status="NotSubmitted", points=0) for task in ("task", "other")}
+                   for team in ("a", "b")}
     game = host.game()
     assert game["attempts"]["attempt"]["status"] == "Activated"
-    assert game["cells"] == {team: {task: dict(status="NotSubmitted", points=0) for task in ("task", "other")}
-                             for team in ("a", "b")}
+    assert game["cells"] == zero_matrix
     host.send(early)
     host.send(dict(early, id=event("unused", None)["id"]))
     host.send(dict(early, data=dict(early["data"], modifiers={"normal": 3})), status=409)
@@ -48,4 +49,26 @@ with running() as (host, peer):
     host.start()
     assert host.game()["cells"] == game["cells"] and host.game()["appealsClosed"]
 
-print("PASS: EF migration, authenticated HTTP, pending/restart, release tombstone, 2x2 matrix, retries and stable start")
+    tournament_id = "restart-before-start"
+    attempt_id = "reserved-attempt"
+    host.send(tournament(tournament_id=tournament_id))
+    host.send(reserve(attempt_id, tournament_id=tournament_id))
+    reserved = host.game(tournament=tournament_id)
+    assert reserved["attempts"] == {attempt_id: {"status": "Reserved"}}
+    assert reserved["started"] is None and not reserved["cells"]
+
+    host.stop()
+    host.start()
+    assert host.game(tournament=tournament_id) == reserved
+
+    start = started(attempt_id, tournament_id=tournament_id)
+    host.send(start)
+    activated = host.game(tournament=tournament_id)
+    assert activated["started"] == attempt_id
+    assert activated["attempts"] == {attempt_id: {"status": "Activated"}}
+    assert activated["cells"] == zero_matrix
+    host.send(start)
+    host.send(dict(start, id=event("unused", None)["id"]))
+    assert host.game(tournament=tournament_id) == activated
+
+print("PASS: EF migration, authenticated HTTP, pending and reserved restart, release tombstone, 2x2 matrix, retries and stable start")
