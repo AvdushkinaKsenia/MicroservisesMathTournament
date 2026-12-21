@@ -30,16 +30,6 @@ def verify_sse_capacity():
         def viewer():
             page = browser.new_page()
             logs = {"get": [], "sse": [], "429": [], "results": [], "http_bytes": []}
-            page.add_init_script("""(() => {
-                const observer = new MutationObserver(() => {
-                    if (document.querySelector('[data-score-status="AppealUpheld"]')) {
-                        window.appealVisibleAt = Date.now() / 1000;
-                        observer.disconnect();
-                    }
-                });
-                observer.observe(document, {childList: true, subtree: true});
-            })()""")
-
             def requested(request):
                 if request.url.endswith(route):
                     logs["get"].append(time.monotonic())
@@ -103,16 +93,32 @@ def verify_sse_capacity():
         stand.state()
         stand.command("/games/g1/start", "capacity-game")
         wait("capacity scenario Saga", lambda: stand.phase("g1", "Succeeded"))
-        fixture_started = time.time()
+        # Arm only after selection. The initial page may show a different, completed cup.
+        # Both endpoints of the measurement use the same tab's monotonic clock.
+        for page in [live, *(entry[0] for entry in extra)]:
+            expect(page.locator("#tournament-select")).to_have_value(stand.label)
+            expect(page.locator('[data-score-status="AppealUpheld"]')).to_have_count(0)
+            page.evaluate("""label => {
+                const started = performance.now();
+                const observer = new MutationObserver(() => {
+                    if (document.querySelector('#tournament-select').value !== label) return;
+                    if (document.querySelector('[data-score-status="AppealUpheld"]')) {
+                        window.appealDelay = (performance.now() - started) / 1000;
+                        observer.disconnect();
+                    }
+                });
+                observer.observe(document, {childList: true, subtree: true});
+            }""", stand.label)
         wait("capacity scenario Simulator fixture", lambda: stand.fixture("g1"), 12)
         delays = []
         for page, status, _ in extra:
             expect(page.locator('[data-score-status="AppealUpheld"]')).to_have_text(
                 "7 · Апелляция удовлетворена", timeout=18000)
-            delays.append(page.wait_for_function("window.appealVisibleAt", timeout=3000).json_value() - fixture_started)
+            delays.append(page.wait_for_function("window.appealDelay", timeout=3000).json_value())
             expect(status).to_have_text("Периодическое обновление")
         expect(live.locator('[data-score-status="AppealUpheld"]')).to_have_count(1)
-        live_delay = live.wait_for_function("window.appealVisibleAt", timeout=3000).json_value() - fixture_started
+        live_delay = live.wait_for_function("window.appealDelay", timeout=3000).json_value()
+        assert min(live_delay, *delays) >= 0, (live_delay, delays)
         for stream, initial in holders:
             stand.next_snapshot(stream, initial, predicate=lambda snapshot:
                                 snapshot["games"][0]["rows"][0]["score"] == 7)
