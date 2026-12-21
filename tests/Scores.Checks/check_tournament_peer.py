@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import secrets
+import sqlite3
+from contextlib import closing
 import subprocess
 import tempfile
 import urllib.error
@@ -33,7 +35,7 @@ def request(base, method, path, *, token=None, key=None, revision=None, body=Non
         return response.status, json.loads(payload) if payload else None
 
 
-def main():
+def main(first_points):
     dll = Path(os.environ["SCORES_TOURNAMENT_DLL"]).resolve()
     assert dll.is_file(), dll
     with tempfile.TemporaryDirectory(prefix="scores-real-tournament-") as directory:
@@ -152,17 +154,35 @@ def main():
                     scores.send(result)
                     assert request(tour, "POST", "/internal/events", token=scores.tokens["results"], body=result)[0] == 202
                     wait(lambda: state()["games"][number - 1]["status"] == "Completed")
-                winners = event("WinnerDetermined",
-                                [dict(teamId="a", score=200, place=1, points=200),
-                                 dict(teamId="b", score=196, place=2, points=196)],
-                                game=None, producer="results")
-                scores.send(winners)
-                assert request(tour, "POST", "/internal/events", token=scores.tokens["results"], body=winners)[0] == 202
+                def publish(points, expected):
+                    winners = event("WinnerDetermined",
+                                    [dict(teamId="a", score=200, place=1, points=points[0]),
+                                     dict(teamId="b", score=196, place=2, points=points[1])],
+                                    game=None, producer="results")
+                    scores.send(winners)
+                    status, body = request(tour, "POST", "/internal/events", token=scores.tokens["results"], body=winners)
+                    assert status == expected, (status, body)
+                    if expected == 409:
+                        assert body["code"] == "official_winner_points_mismatch"
+                        assert scores.query("select status, reason from inbox where id=?", winners["id"]) == [
+                            ("Quarantine", body["code"])]
+                        assert state()["status"] == "Running" and not scores.request(board)[1]["complete"]
+                    else:
+                        assert scores.query("select status from inbox where id=?", winners["id"]) == [("Applied",)]
+
+                for invalid in [(200, 98), (100, 196), (99, 98)]:
+                    publish(invalid, 409)
+                publish(first_points, 202)
+                with closing(sqlite3.connect(root / "tournament.db")) as db:
+                    payload, = db.execute("SELECT Payload FROM tournament_outcomes WHERE GameKey=''").fetchone()
+                    assert [row["points"] for row in json.loads(payload)] == [100, 98]
+                publish((100, 98) if first_points == (200, 196) else (200, 196), 202)
                 wait(lambda: state()["status"] == "Completed")
                 public = wait(lambda: (data if data.get("complete") else None)
                               if (data := scores.request(board)[1]) else None)
                 assert [row["score"] for row in public["standings"]] == [200, 196]
                 assert public["winnerTeamIds"] == ["a"]
+                assert [row["points"] for row in public["standings"]] == [100, 98]
         except Exception:
             if log_path.is_file():
                 print(log_path.read_text(encoding="utf-8", errors="replace")[-6000:])
@@ -180,4 +200,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main((200, 196))
+    main((100, 98))

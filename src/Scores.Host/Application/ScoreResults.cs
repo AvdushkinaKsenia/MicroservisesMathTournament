@@ -40,10 +40,9 @@ internal static class ScoreResults
         var tournament = context.Tournament!;
         if (tournament.Standings is { } stored)
         {
-            return Normalize(rows).SequenceEqual(Normalize(stored)) ? Application.Applied : Application.Quarantine("official_winner_conflict", false);
+            return WinnerPoints.Normalize(rows).SequenceEqual(WinnerPoints.Normalize(stored)) ? Application.Applied : Application.Quarantine("official_winner_conflict", false);
         }
-        var normalized = Normalize(rows);
-        if (normalized.Any(row => row.Points != PlacePoints(row.Place)))
+        if (!WinnerPoints.TryNormalize(rows, out var normalized))
             return Application.Quarantine("official_winner_points_mismatch", false);
         if (!rows.Any(row => row.Place == 1) ||
             rows.Any(row => row.Score != games.Sum(game => (decimal)game.Official!.Single(x => x.TeamId == row.TeamId).Points)))
@@ -52,11 +51,4 @@ internal static class ScoreResults
         tournament.Completed = true;
         return Application.Applied;
     }
-
-    private static int PlacePoints(int place) => 100 - 2 * (place - 1);
-
-    private static Standing[] Normalize(Standing[] rows) =>
-        rows.All(row => row.Points == row.Score)
-            ? rows.Select(row => row with { Points = PlacePoints(row.Place) }).ToArray()
-            : rows;
 }
