@@ -395,13 +395,7 @@ public sealed class EventIngestionService(
                 return $"{type} requires gameId.";
             }
 
-            if (data.ValueKind != JsonValueKind.String
-                || !DateTimeOffset.TryParse(
-                    data.GetString(),
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeUniversal,
-                    out var deadline)
-                || deadline.Offset != TimeSpan.Zero)
+            if (!EventDeadline.TryRead(data, out _))
             {
                 return $"{type} data must be an ISO 8601 UTC deadline string.";
             }
@@ -561,14 +555,7 @@ public sealed class EventIngestionService(
         JsonElement element,
         string propertyName)
     {
-        return element.TryGetProperty(propertyName, out var value)
-            && value.ValueKind == JsonValueKind.String
-            && DateTimeOffset.TryParse(
-                value.GetString(),
-                CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal,
-                out var date)
-            && date.Offset == TimeSpan.Zero;
+        return element.TryGetProperty(propertyName, out var value) && EventDeadline.TryRead(value, out _);
     }
 
     private static string? ReadString(

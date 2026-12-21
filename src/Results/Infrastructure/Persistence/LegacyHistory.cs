@@ -45,10 +45,13 @@ internal static class LegacyHistory
                     }
                 }
                 if (m.GameId is null || !games.TryGetValue(m.GameId, out var game)) continue;
-                if (m.Type == "GameStartedForResults" && game.Window == null)
+                if (m.Type == "GameStartedForResults" && game.Window == null &&
+                    data.ValueKind == JsonValueKind.Object &&
+                    data.TryGetProperty("solutionsDue", out var solutions) && EventDeadline.TryRead(solutions, out var solutionsDue) &&
+                    data.TryGetProperty("appealsDue", out var appeals) && EventDeadline.TryRead(appeals, out var appealsDue))
                     game.Window = new GameWindowEntity { TournamentId = id, GameId = game.GameId,
-                        SolutionsDueUtc = data.GetProperty("solutionsDue").GetDateTimeOffset().UtcDateTime,
-                        AppealsDueUtc = data.GetProperty("appealsDue").GetDateTimeOffset().UtcDateTime,
+                        SolutionsDueUtc = solutionsDue.UtcDateTime,
+                        AppealsDueUtc = appealsDue.UtcDateTime,
                         CreatedAtUtc = game.CreatedAtUtc };
                 if (m.Type == "ScoresReady" && game.ScoresReady && game.ScoresSnapshot == null
                     && game.ScoresSnapshotJson is string raw)
@@ -68,7 +71,7 @@ internal static class LegacyHistory
                 if (kind != null && game.Window != null && !game.Closures.Any(x => x.WindowType == kind))
                 {
                     var due = kind == GameClosureTypes.Solutions ? game.Window.SolutionsDueUtc : game.Window.AppealsDueUtc;
-                    if (data.GetDateTimeOffset().UtcDateTime == due)
+                    if (EventDeadline.TryRead(data, out var deadline) && deadline.UtcDateTime == due)
                         game.Closures.Add(new GameClosureEntity { TournamentId = id, GameId = game.GameId,
                             WindowType = kind, DeadlineUtc = due, SourceEventId = m.Id, ReceivedAtUtc = m.ReceivedAtUtc });
                 }

@@ -94,6 +94,8 @@ def verify_delivery(base, database, restart, operator):
 
     restart(legacy_schema)
     with closing(sqlite3.connect(database)) as conn:
+        assert conn.execute("SELECT SourceEventId FROM GameClosures WHERE TournamentId='cup-restart' "
+                            "AND WindowType='Solutions'").fetchone() == ("a" * 32,)
         for table, expected in (("TournamentTeams", 2), ("GameWindows", 2), ("GameClosures", 4), ("ScoresSnapshots", 2)):
             assert conn.execute(f"SELECT count(*) FROM {table} WHERE TournamentId='cup-a'").fetchone() == (expected,), table
         assert conn.execute("SELECT count(*) FROM ScoresSnapshots s JOIN Games g USING(TournamentId,GameId) "
@@ -189,7 +191,7 @@ def exercise(base, tokens, database, restart):
 
     begin("cup-restart", ["a", "b"], ["g1"])
     send("cup-restart", "GameStartedForResults", "g1", {"solutionsDue": SOLUTIONS, "appealsDue": APPEALS})
-    send("cup-restart", "SolutionsClosed", "g1", SOLUTIONS)
+    send("cup-restart", "SolutionsClosed", "g1", SOLUTIONS.replace("T", " "), event_id="a" * 32)
     send("cup-restart", "AppealsClosed", "g1", APPEALS)
     original = wait_game("cup-restart", "g1")
     for kind, data in [("GameStartedForResults", {"solutionsDue": NOW, "appealsDue": APPEALS}),

@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -252,12 +251,7 @@ public sealed class EventProcessor(
                 "Window closure event requires gameId.");
         }
 
-        if (data.ValueKind != JsonValueKind.String
-            || !DateTimeOffset.TryParse(
-                data.GetString(),
-                CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal,
-                out var deadline))
+        if (!EventDeadline.TryRead(data, out var deadline))
         {
             return EventProcessingResult.Invalid("Invalid closure deadline.");
         }
