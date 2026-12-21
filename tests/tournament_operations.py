@@ -78,6 +78,10 @@ def exercise_operations(dotnet, assembly, scratch, probe, replies):
         process, base = launch(dotnet, assembly, scratch, environment, log)
         try:
             expect(base, 404, "POST", FIXTURE, token=owner)
+            for _ in range(200):
+                expect(base, 200, "GET", "/tournaments")
+            expect(base, 429, "GET", "/tournaments")
+            expect(base, 200, "GET", DIAGNOSTICS, token=operator)
             expect(base, 401, "GET", DIAGNOSTICS)
             expect(base, 403, "GET", DIAGNOSTICS, token=owner)
             expect(base, 403, "GET", OUTBOX + "/dead-letter", token=tokens["captain-a"])

@@ -25,7 +25,7 @@ internal static class TournamentEndpoints
                 Id = Actor(http),
                 Role = http.User.FindFirstValue(ClaimTypes.Role)
             };
-        }).RequireAuthorization().RequireRateLimiting("tournament");
+        }).RequireAuthorization().RequireRateLimiting("session");
 
         app.MapPost("/internal/events", async (EventEnvelope<JsonElement> message, HttpContext http,
             GamePreparation preparation, TournamentProgress progress, CancellationToken ct) =>
@@ -38,13 +38,13 @@ internal static class TournamentEndpoints
             return Results.Accepted();
         }).WithTags("Integration").Produces(202);
 
-        var group = app.MapGroup("/tournaments").WithTags("Tournament").RequireRateLimiting("tournament");
+        var group = app.MapGroup("/tournaments").WithTags("Tournament").RequireRateLimiting("public");
         group.MapGet("", List);
         group.MapGet("/{id}", Get);
         group.MapGet("/{id}/teams", GetTeams);
         group.MapGet("/{id}/games/{gameId}/answers", Answers);
 
-        var organizer = group.MapGroup("").RequireAuthorization(TournamentIdentity.Organizer);
+        var organizer = group.MapGroup("").RequireAuthorization(TournamentIdentity.Organizer).RequireRateLimiting("organizer");
         organizer.MapPost("", async (CreateTournament request, TournamentCommands commands, HttpContext http, CancellationToken ct) =>
             Result(await commands.Create(request, Context(http, requireRevision: false), ct)))
             .Produces<TournamentCommandResponse>(201);
@@ -79,7 +79,7 @@ internal static class TournamentEndpoints
 
         group.MapPost("/{id}/teams", async (string id, TeamRegistration request, TournamentCommands commands,
             HttpContext http, CancellationToken ct) => Result(await commands.Register(id, request, Context(http), ct)))
-            .RequireAuthorization(TournamentIdentity.Captain).Produces<TournamentCommandResponse>();
+            .RequireAuthorization(TournamentIdentity.Captain).RequireRateLimiting("registration").Produces<TournamentCommandResponse>();
     }
 
     private static async Task<IResult> Answers(string id, string gameId, HttpContext http,

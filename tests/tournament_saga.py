@@ -26,6 +26,8 @@ class IntegrationProbe(ThreadingHTTPServer):
         self.received = []
         self.resources = {}
         self.failed_reserve = False
+        self.results_started = threading.Event()
+        self.release_results = threading.Event()
 
     def accept(self, peer, message):
         kind = message["type"]
@@ -64,6 +66,9 @@ class ProbeHandler(BaseHTTPRequestHandler):
             self.send_error(401)
             return
         message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if getattr(self.server, "hold_results", False) and peer == "results" and message["type"] == "TournamentStartedForResults":
+            self.server.results_started.set()
+            self.server.release_results.wait(10)
         self.send_response(self.server.accept(peer, message))
         self.end_headers()
 
@@ -106,6 +111,7 @@ def tournament_environment(scratch, probe, replies, tokens):
 
 def exercise(dotnet, assembly, scratch, probe, replies):
     tokens = {name: secrets.token_hex(32) for name in ("owner", "captain-a", "captain-b")}
+    probe.hold_results = True
     environment = tournament_environment(scratch, probe, replies, tokens)
     cup = "/tournaments/cup"
     first_game = cup + "/games/g1"
@@ -192,6 +198,8 @@ def exercise(dotnet, assembly, scratch, probe, replies):
             with closing(sqlite3.connect(scratch / "tournament.db")) as db, db:
                 db.execute("UPDATE tasks SET Correct = '10' WHERE GameId = 'g1'")
 
+            assert probe.results_started.wait(5), "Results did not receive tournament start"
+            deadline = time.monotonic() + 4
             rejected = start("rejected")
             reserve = delivery("ReserveScoreboard", rejected)
             attempts = probe.messages("ReserveScoreboard", rejected, accepted=False)
@@ -202,6 +210,8 @@ def exercise(dotnet, assembly, scratch, probe, replies):
             reply("ScoreboardReserved", "scores", rejected,
                   event={**score_reply, "data": {"attemptId": uuid.uuid4().hex}}, status=409)
             forms = delivery("ReserveForms", rejected)
+            assert time.monotonic() < deadline, "Scores or Forms waited for the Results HTTP timeout"
+            probe.release_results.set()
             assert forms["version"] == 2 and forms["data"]["formTypes"] == ["normal"]
             assert "reference" not in json.dumps(forms)
             reply("FormsPreparationRejected", "forms", rejected, wrong_token=True, status=401)

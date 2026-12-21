@@ -11,7 +11,7 @@ internal static class OperationsEndpoints
     internal static void MapOperationsEndpoints(this WebApplication app)
     {
         var group = app.MapGroup("/internal").WithTags("Operations")
-            .RequireAuthorization(TournamentIdentity.Operator).RequireRateLimiting("tournament");
+            .RequireAuthorization(TournamentIdentity.Operator).RequireRateLimiting("operator");
         group.MapGet("/diagnostics", Diagnostics);
         group.MapGet("/results/conflicts", ResultConflicts);
         group.MapPost("/results/conflicts/{id:long}/keep-accepted", async (long id, OperationReason request,

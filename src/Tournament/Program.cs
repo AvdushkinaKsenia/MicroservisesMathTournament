@@ -40,12 +40,13 @@ builder.Services.AddAuthorizationBuilder()
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    options.AddFixedWindowLimiter("tournament", limiter =>
-    {
-        limiter.PermitLimit = 200;
-        limiter.Window = TimeSpan.FromMinutes(1);
-        limiter.QueueLimit = 0;
-    });
+    foreach (var policy in new[] { "public", "registration", "organizer", "operator", "session" })
+        options.AddFixedWindowLimiter(policy, limiter =>
+        {
+            limiter.PermitLimit = 200;
+            limiter.Window = TimeSpan.FromMinutes(1);
+            limiter.QueueLimit = 0;
+        });
 });
 builder.Services.AddOpenApi();
 
@@ -74,7 +75,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.UseRateLimiter();
 app.MapGet("/health", () => Results.Ok(new { service = "tournament", status = "ok" }));
-app.MapOpenApi().RequireRateLimiting("tournament");
+app.MapOpenApi().RequireRateLimiting("public");
 app.MapTournamentEndpoints();
 app.MapOperationsEndpoints();
 app.MapDemoFixtureEndpoint();

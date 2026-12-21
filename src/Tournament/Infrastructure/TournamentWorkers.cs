@@ -33,14 +33,14 @@ internal sealed class TournamentDeliveryWorker(
 {
     internal const string ClientName = "TournamentIntegration";
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        if (!peers.Destinations.Any())
-            return;
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Task.WhenAll(peers.Destinations.Select(destination => RunDestination(destination, stoppingToken)));
 
+    private async Task RunDestination(string destination, CancellationToken stoppingToken)
+    {
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(300));
         while (await timer.WaitForNextTickAsync(stoppingToken))
-            await Task.WhenAll(peers.Destinations.Select(destination => Dispatch(destination, stoppingToken)));
+            await Dispatch(destination, stoppingToken);
     }
 
     private async Task Dispatch(string destination, CancellationToken ct)

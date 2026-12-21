@@ -20,7 +20,7 @@ internal static class DemoFixtureEndpoint
 
         app.MapPost("/tournaments/{id}/games/{gameId}/fixture", Forward)
             .WithTags("Tournament Demo").RequireAuthorization(TournamentIdentity.Organizer)
-            .RequireRateLimiting("tournament").Produces(202);
+            .RequireRateLimiting("organizer").Produces(202);
     }
 
     private static async Task<IResult> Forward(string id, string gameId, HttpContext http,
