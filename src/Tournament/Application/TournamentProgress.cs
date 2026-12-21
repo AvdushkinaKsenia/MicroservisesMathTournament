@@ -46,7 +46,9 @@ internal sealed class TournamentProgress(
             var outcome = await db.Outcomes.FindAsync([tournament.Id, key], ct);
             if (outcome is not null)
             {
-                if (standings.SequenceEqual(ReadStandings(outcome.Payload)))
+                var accepted = ReadStandings(outcome.Payload);
+                if (isGame ? standings.SequenceEqual(accepted)
+                    : NormalizeWinner(standings).SequenceEqual(NormalizeWinner(accepted)))
                     return null;
 
                 db.ResultConflicts.Add(new ResultConflict
@@ -170,6 +172,12 @@ internal sealed class TournamentProgress(
     private Task<bool> HasUnresolvedConflict(TournamentOutcome outcome, CancellationToken ct) =>
         db.ResultConflicts.AnyAsync(item => item.TournamentId == outcome.TournamentId &&
             item.GameKey == outcome.GameKey && item.ResolvedAt == null, ct);
+
+    // Only whole legacy WinnerDetermined v1 tables use cumulative points.
+    private static Standing[] NormalizeWinner(Standing[] rows) =>
+        rows.All(row => row.Points == row.Score)
+            ? rows.Select(row => row with { Points = 100 - 2 * (row.Place - 1) }).ToArray()
+            : rows;
 
     private static Standing[] ReadStandings(string payload)
     {

@@ -103,7 +103,11 @@ def exercise(dotnet, assembly, scratch, probe, replies):
             event("results", "GameFinalized", "g1", [missing_points, first_places[1]], status=400,
                   code="invalid_standings")
             event("results", "GameFinalized", "g2", first_places, status=409, code="game_not_started")
-            winner = event("results", "WinnerDetermined", None, final_places)
+            legacy = [dict(row, points=row["score"]) for row in final_places]
+            winner = event("results", "WinnerDetermined", None, legacy)
+            event("results", "WinnerDetermined", None, final_places)
+            expect(base, 409, "POST", "/internal/events", token=replies["results"],
+                   body={**winner, "data": final_places}, code="event_id_payload_conflict")
             finalized = event("results", "GameFinalized", "g1", first_places)
             expect(base, 202, "POST", "/internal/events", token=replies["results"], body=finalized)
             expect(base, 409, "POST", "/internal/events", token=replies["results"],
@@ -167,6 +171,8 @@ def exercise(dotnet, assembly, scratch, probe, replies):
             process, base = launch(dotnet, assembly, scratch, environment, log)
             assert expect(base, 200, "GET", answers)[0]["reference"] == "Answer"
             assert tournament()["revision"] == last["revision"]
+            event("results", "WinnerDetermined", None, [dict(final_places[0], points=99), final_places[1]],
+                  status=409, code="result_already_recorded")
             for kind in ("SolutionsClosed", "AppealsClosed"):
                 assert len({msg["id"] for msg in probe.messages(kind)}) == 4, (kind, probe.messages(kind))
     except Exception:
