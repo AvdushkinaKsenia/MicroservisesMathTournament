@@ -104,6 +104,8 @@ def exercise(dotnet, assembly, scratch, probe, replies):
                   code="invalid_standings")
             event("results", "GameFinalized", "g2", first_places, status=409, code="game_not_started")
             legacy = [dict(row, points=row["score"]) for row in final_places]
+            for invalid in ([legacy[0], final_places[1]], [dict(final_places[0], points=99), final_places[1]]):
+                event("results", "WinnerDetermined", None, invalid, status=409, code="official_winner_points_mismatch")
             winner = event("results", "WinnerDetermined", None, legacy)
             event("results", "WinnerDetermined", None, final_places)
             expect(base, 409, "POST", "/internal/events", token=replies["results"],

@@ -48,7 +48,7 @@ internal sealed class TournamentProgress(
             {
                 var accepted = ReadStandings(outcome.Payload);
                 if (isGame ? standings.SequenceEqual(accepted)
-                    : NormalizeWinner(standings).SequenceEqual(NormalizeWinner(accepted)))
+                    : WinnerPoints.Normalize(standings).SequenceEqual(WinnerPoints.Normalize(accepted)))
                     return null;
 
                 db.ResultConflicts.Add(new ResultConflict
@@ -59,6 +59,9 @@ internal sealed class TournamentProgress(
                 });
                 return "result_already_recorded";
             }
+
+            if (!isGame && !WinnerPoints.TryNormalize(standings, out standings))
+                return "official_winner_points_mismatch";
 
             outcome = new TournamentOutcome(tournament.Id, key, message.Id,
                 JsonSerializer.Serialize(standings, TournamentCommands.Json));
@@ -172,12 +175,6 @@ internal sealed class TournamentProgress(
     private Task<bool> HasUnresolvedConflict(TournamentOutcome outcome, CancellationToken ct) =>
         db.ResultConflicts.AnyAsync(item => item.TournamentId == outcome.TournamentId &&
             item.GameKey == outcome.GameKey && item.ResolvedAt == null, ct);
-
-    // Only whole legacy WinnerDetermined v1 tables use cumulative points.
-    private static Standing[] NormalizeWinner(Standing[] rows) =>
-        rows.All(row => row.Points == row.Score)
-            ? rows.Select(row => row with { Points = 100 - 2 * (row.Place - 1) }).ToArray()
-            : rows;
 
     private static Standing[] ReadStandings(string payload)
     {
