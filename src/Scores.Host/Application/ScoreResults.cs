@@ -42,15 +42,21 @@ internal static class ScoreResults
         {
             return Normalize(rows).SequenceEqual(Normalize(stored)) ? Application.Applied : Application.Quarantine("official_winner_conflict", false);
         }
+        var normalized = Normalize(rows);
+        if (normalized.Any(row => row.Points != PlacePoints(row.Place)))
+            return Application.Quarantine("official_winner_points_mismatch", false);
         if (!rows.Any(row => row.Place == 1) ||
             rows.Any(row => row.Score != games.Sum(game => (decimal)game.Official!.Single(x => x.TeamId == row.TeamId).Points)))
             return Application.Quarantine("official_total_mismatch", false);
-        tournament.Standings = Normalize(rows);
+        tournament.Standings = normalized;
         tournament.Completed = true;
         return Application.Applied;
     }
+
+    private static int PlacePoints(int place) => 100 - 2 * (place - 1);
+
     private static Standing[] Normalize(Standing[] rows) =>
         rows.All(row => row.Points == row.Score)
-            ? rows.Select(row => row with { Points = 100 - 2 * (row.Place - 1) }).ToArray()
+            ? rows.Select(row => row with { Points = PlacePoints(row.Place) }).ToArray()
             : rows;
 }

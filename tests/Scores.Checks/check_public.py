@@ -65,6 +65,25 @@ def open_available_slot(host):
 
 
 with running() as (host, peer):
+    host.send(tournament(games=("g1", "g2")))
+    for game in ("g1", "g2"):
+        play(host, peer, game)
+        host.send(official(game))
+    for first, second in [(99, 98), (200, 98), (100, 196), (100, 98)]:
+        winner = event("WinnerDetermined",
+                       [dict(teamId="a", score=200, place=1, points=first),
+                        dict(teamId="b", score=196, place=2, points=second)], game=None, producer="results")
+        host.send(winner)
+        board = host.request(BOARD)[1]
+        if (first, second) == (100, 98):
+            assert board["complete"] and board["winnerTeamIds"] == ["a"]
+        else:
+            assert not board["complete"] and board["standings"] is None
+            assert host.query("select status, reason from inbox where id=?", winner["id"]) == [
+                ("Quarantine", "official_winner_points_mismatch")]
+    print("PASS: invalid and mixed winner points rejected before publication, valid winner accepted")
+
+with running() as (host, peer):
     assert host.request(BOARD)[0] == 404
     host.send(tournament(games=("g1", "g2")))
     assert host.request(BOARD)[0] == 200
