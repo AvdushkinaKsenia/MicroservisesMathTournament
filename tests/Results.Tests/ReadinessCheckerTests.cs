@@ -12,9 +12,24 @@ public sealed class ReadinessCheckerTests : IDisposable
         Path.GetTempPath(), $"results-ready-{Guid.NewGuid():N}.db");
 
     [Fact]
+    public async Task MissingDatabaseIsUnavailable()
+    {
+        await using var db = CreateDb();
+
+        var result = await new ReadinessChecker(db).CheckAsync(default);
+
+        Assert.False(result.IsReady);
+        Assert.Equal("database_unavailable", result.Reason);
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
     public async Task DatabaseWithoutMigrationsIsNotReady()
     {
         await using var db = CreateDb();
+        // Create the SQLite file without applying the model or any migrations.
+        await db.Database.OpenConnectionAsync();
+        await db.Database.CloseConnectionAsync();
 
         var result = await new ReadinessChecker(db).CheckAsync(default);
 

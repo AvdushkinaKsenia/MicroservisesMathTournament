@@ -50,7 +50,9 @@ public sealed class RankingCalculatorScaleTests
 
         Assert.Equal(new[] { 1, 1, 3 }, result.Take(3).Select(x => x.Place));
         Assert.Equal(new[] { 100, 100, 96 }, result.Take(3).Select(x => x.Points));
-        Assert.Equal(TeamCount - 1, result[^1].Place);
+        Assert.Equal(TeamCount, result[^1].Place);
+        Assert.Equal(-898, result[^1].Points);
+        Assert.Equal(Enumerable.Range(3, TeamCount - 2), result.Skip(2).Select(x => x.Place));
     }
 
     [Fact]
