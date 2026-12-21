@@ -5,14 +5,24 @@ namespace Scores.Host;
 internal sealed class SqliteScoreOperations(IDbContextFactory<ScoresDb> factory, ScoreWrites writes, TimeProvider time,
     ScoreboardFeed feed) : IScoreOperations
 {
-    public async Task<ScoreDiagnostics> ReadAsync(CancellationToken cancellationToken)
+    public async Task<ScoreDiagnostics> ReadAsync(IssueFilter filter, CancellationToken cancellationToken)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var issues = await db.Inbox.AsNoTracking().Where(x => x.Status == InboxStatus.Quarantine)
-            .OrderBy(x => x.Id).Take(100).Select(x => new ScoreIssue(x.Id, x.TournamentId, x.GameId, x.Reason, x.Blocking))
+            .Where(x => (filter.Id == null || x.Id == filter.Id) &&
+                (filter.After == null || string.Compare(x.Id, filter.After) > 0) &&
+                (filter.TournamentId == null || x.TournamentId == filter.TournamentId) &&
+                (filter.GameId == null || x.GameId == filter.GameId))
+            .OrderBy(x => x.Id).Take(filter.Limit).Select(x => new ScoreIssue(x.Id, x.TournamentId, x.GameId, x.Reason, x.Blocking))
             .ToListAsync(cancellationToken);
-        var dead = await db.Outbox.AsNoTracking().Where(x => x.Status == OutboxStatus.DeadLetter)
-            .OrderBy(x => x.Id).Take(100).Select(x => new DeadLetterInfo(x.Id, x.Destination, x.LastError, x.Attempts))
+        var dead = await db.Outbox.FromSqlInterpolated($"""
+            SELECT * FROM outbox WHERE Status = {OutboxStatus.DeadLetter}
+              AND ({filter.Id} IS NULL OR Id = {filter.Id})
+              AND ({filter.After} IS NULL OR Id > {filter.After})
+              AND ({filter.TournamentId} IS NULL OR json_extract(Envelope, '$.tournamentId') = {filter.TournamentId})
+              AND ({filter.GameId} IS NULL OR json_extract(Envelope, '$.gameId') = {filter.GameId})
+            """).AsNoTracking()
+            .OrderBy(x => x.Id).Take(filter.Limit).Select(x => new DeadLetterInfo(x.Id, x.Destination, x.LastError, x.Attempts))
             .ToListAsync(cancellationToken);
         return new(
             await db.Inbox.CountAsync(x => x.Status == InboxStatus.Pending, cancellationToken),

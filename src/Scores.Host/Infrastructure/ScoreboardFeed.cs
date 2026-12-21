@@ -18,6 +18,7 @@ internal sealed class ScoreboardFeed(IDbContextFactory<ScoresDb> factory, ScoreW
 
     internal async Task<ScoreboardSnapshot?> GetAsync(string id, CancellationToken cancellationToken)
     {
+        if (Cached(id) is { } cached) return cached;
         await writes.Gate.WaitAsync(cancellationToken);
         try { return await ReadUnderGateAsync(id, cancellationToken); }
         finally { writes.Gate.Release(); }
@@ -25,6 +26,9 @@ internal sealed class ScoreboardFeed(IDbContextFactory<ScoresDb> factory, ScoreW
 
     internal async Task<ScoreSubscription?> SubscribeAsync(string id, CancellationToken cancellationToken)
     {
+        lock (subscriptionsLock)
+            if (Cached(id) is { } cached) return Register(id, cached);
+
         await writes.Gate.WaitAsync(cancellationToken);
         try
         {
@@ -32,40 +36,42 @@ internal sealed class ScoreboardFeed(IDbContextFactory<ScoresDb> factory, ScoreW
             if (snapshot is null)
                 return null;
 
-            lock (subscriptionsLock)
-            {
-                subscriptions.TryGetValue(id, out var group);
-                if (subscriptionCount >= options.MaxSseConnections || (group?.Count ?? 0) >= options.MaxSsePerTournament)
-                {
-                    ScoreMetrics.SseRejected.Add(1);
-                    throw new ScoreRequestException(429, "scoreboard_subscription_limit");
-                }
-                if (group is null)
-                    subscriptions.Add(id, group = []);
-                var subscription = new ScoreSubscription(snapshot, Remove);
-                group.Add(subscription);
-                subscriptionCount++;
-                ScoreMetrics.SseActive.Add(1);
-                return subscription;
-            }
+            lock (subscriptionsLock) return Register(id, snapshot);
         }
         finally { writes.Gate.Release(); }
+    }
+
+    private ScoreSubscription Register(string id, ScoreboardSnapshot snapshot)
+    {
+        subscriptions.TryGetValue(id, out var group);
+        if (subscriptionCount >= options.MaxSseConnections || (group?.Count ?? 0) >= options.MaxSsePerTournament)
+        {
+            ScoreMetrics.SseRejected.Add(1);
+            throw new ScoreRequestException(429, "scoreboard_subscription_limit");
+        }
+        if (group is null)
+            subscriptions.Add(id, group = []);
+        var subscription = new ScoreSubscription(snapshot, Remove);
+        group.Add(subscription);
+        subscriptionCount++;
+        ScoreMetrics.SseActive.Add(1);
+        return subscription;
     }
 
     internal void Committed(ScoreboardSnapshot? snapshot)
     {
         if (snapshot is null)
             return;
-        Put(snapshot);
         lock (subscriptionsLock)
         {
+            Put(snapshot);
             if (subscriptions.TryGetValue(snapshot.Board.TournamentId, out var group))
                 foreach (var subscription in group)
                     subscription.Updates.Writer.TryWrite(snapshot);
         }
     }
 
-    private async Task<ScoreboardSnapshot?> ReadUnderGateAsync(string id, CancellationToken cancellationToken)
+    private ScoreboardSnapshot? Cached(string id)
     {
         if (cache.TryGetValue<ScoreboardSnapshot>(id, out var found))
         {
@@ -73,6 +79,12 @@ internal sealed class ScoreboardFeed(IDbContextFactory<ScoresDb> factory, ScoreW
             ScoreMetrics.Cache.Add(1, new KeyValuePair<string, object?>("result", "hit"));
             return found;
         }
+        return null;
+    }
+
+    private async Task<ScoreboardSnapshot?> ReadUnderGateAsync(string id, CancellationToken cancellationToken)
+    {
+        if (Cached(id) is { } cached) return cached;
         Interlocked.Increment(ref misses);
         ScoreMetrics.Cache.Add(1, new KeyValuePair<string, object?>("result", "miss"));
         await using var db = await factory.CreateDbContextAsync(cancellationToken);

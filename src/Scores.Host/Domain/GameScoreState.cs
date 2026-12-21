@@ -10,6 +10,20 @@ internal sealed class GameScoreState
     public bool SolutionsClosed { get; set; }
     public bool AppealsClosed { get; set; }
     public Dictionary<string, SolutionBinding> Bindings { get; init; } = new(StringComparer.Ordinal);
+    private readonly HashSet<(string Team, string Task)> occupied;
+
+    public GameScoreState() : this(null) { }
+
+    internal GameScoreState(IEqualityComparer<(string Team, string Task)>? comparer) =>
+        occupied = new(comparer);
+
+    internal bool TryBind(SolutionBinding binding)
+    {
+        if (!occupied.Add((binding.TeamId, binding.TaskId))) return false;
+        Bindings.Add(binding.AnonymousId, binding);
+        return true;
+    }
+
     public Dictionary<string, Dictionary<int, AppliedVerdict>> Verdicts { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> VerdictAliases { get; init; } = new(StringComparer.Ordinal);
     public Manifest? TeamManifest { get; set; }

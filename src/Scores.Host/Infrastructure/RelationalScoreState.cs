@@ -101,7 +101,8 @@ internal sealed class RelationalScoreState(ScoresDb db, string tournamentId) : I
             foreach (var cells in Rows<CellRow>(id).GroupBy(x => x.TeamId))
                 state.Cells.Add(cells.Key, cells.ToDictionary(x => x.TaskId, x => new ScoreCell(x.Status, x.Points), StringComparer.Ordinal));
             foreach (var binding in Rows<BindingRow>(id))
-                state.Bindings.Add(binding.AnonymousId, new(binding.AnonymousId, binding.TeamId, binding.TaskId, binding.FormType));
+                if (!state.TryBind(new(binding.AnonymousId, binding.TeamId, binding.TaskId, binding.FormType)))
+                    throw new InvalidDataException("Duplicate solution cell.");
             foreach (var verdicts in Rows<VerdictRow>(id).GroupBy(x => x.AnonymousId))
                 state.Verdicts.Add(verdicts.Key, verdicts.ToDictionary(x => x.Revision,
                     x => new AppliedVerdict(x.EventId, new(x.AnonymousId, x.Revision, x.Outcome, x.JuryId, x.Authority))));

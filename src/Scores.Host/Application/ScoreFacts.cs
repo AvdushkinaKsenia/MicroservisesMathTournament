@@ -34,10 +34,9 @@ internal static class ScoreFacts
         if (!game.Cells.TryGetValue(binding.TeamId, out var tasks) || !tasks.ContainsKey(binding.TaskId) ||
             !game.Started!.Modifiers.ContainsKey(binding.FormType))
             return Conflict(game, "binding_outside_scoreboard");
-        if (game.Bindings.Values.Any(x => x.TeamId == binding.TeamId && x.TaskId == binding.TaskId))
+        if (!game.TryBind(binding))
             return Conflict(game, "task_already_bound");
 
-        game.Bindings.Add(binding.AnonymousId, binding);
         return Application.Applied;
     }
 

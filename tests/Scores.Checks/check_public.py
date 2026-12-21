@@ -104,7 +104,7 @@ with running() as (host, peer):
     assert game == host.request(BOARD)[1]["games"][0]
     assert host.request("/tournaments/cup/games/missing/scores")[0] == 404
     host.send(event("WinnerDetermined",
-                    [dict(teamId="a", score=200, place=1, points=0), dict(teamId="b", score=196, place=2, points=0)],
+                    [dict(teamId="a", score=200, place=1, points=200), dict(teamId="b", score=196, place=2, points=196)],
                     game=None, producer="results"))
     host.send(official("g1"))
     interim = host.request(BOARD)[1]
@@ -118,6 +118,12 @@ with running() as (host, peer):
 
     host.stop()
     host.start()
+    for points, reason in [(100, None), (99, "official_winner_conflict")]:
+        replay = event("WinnerDetermined",
+                       [dict(teamId="a", score=200, place=1, points=points),
+                        dict(teamId="b", score=196, place=2, points=98)], game=None, producer="results")
+        host.send(replay)
+        assert host.query("select reason from inbox where id=?", replay["id"]) == [(reason,)]
     c4, s4 = host.stream(STREAM)
     try:
         assert snapshot(s4) == finished == host.request(BOARD)[1]

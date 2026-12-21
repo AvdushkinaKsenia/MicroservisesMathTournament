@@ -48,6 +48,14 @@ with running() as (host, peer):
     host.send(dict(early, data=dict(early["data"], modifiers={"normal": 3})), status=409)
     assert host.game() == game
 
+    for conflict, reason in [
+        (dict(early, id=event("unused", None)["id"], data=dict(early["data"], appealsDue=early["data"]["solutionsDue"])),
+         "game_start_conflict"),
+        (event("SolutionsClosed", early["data"]["appealsDue"]), "closure_deadline_mismatch"),
+        (event("AppealsClosed", early["data"]["solutionsDue"]), "closure_deadline_mismatch"),
+    ]:
+        host.send(conflict)
+        assert host.query("select reason from inbox where id=?", conflict["id"]) == [(reason,)]
     host.send(event("SolutionsClosed", early["data"]["solutionsDue"]))
     host.send(event("AppealsClosed", early["data"]["appealsDue"]))
     assert host.game()["solutionsClosed"] and host.game()["appealsClosed"]

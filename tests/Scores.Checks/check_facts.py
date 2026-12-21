@@ -78,7 +78,7 @@ with running() as (host, peer):
                                   appliedVerdicts=sorted(sealed_ids))
     assert host.game()["cells"]["b"]["task"] == {"status": "AppealRejected", "points": 5}
 
-    winner = result("WinnerDetermined", [200, 196], [0, 0])
+    winner = result("WinnerDetermined", [200, 196], [100, 98])
     host.send(winner)
     host.send(result("GameFinalized", [17.5, 5], [100, 98], game="g1"))
     assert host.query("select completed from tournaments where id='cup'") == [(0,)]
@@ -88,6 +88,11 @@ with running() as (host, peer):
     host.send(binding("three", "a", game="g2"))
     third = verdict("three", 1, "Incorrect", game="g2")
     host.send(third)
+    host.stop()
+    host.start()
+    occupied = binding("occupied", "a", game="g2")
+    host.send(occupied)
+    assert host.query("select reason from inbox where id=?", occupied["id"]) == [("task_already_bound",)]
     forbidden = verdict("three", 2, "AppealUpheld", game="g2")
     host.send(forbidden)
     assert host.query("select reason from inbox where id=?", forbidden["id"]) == [("appeal_already_used",)]

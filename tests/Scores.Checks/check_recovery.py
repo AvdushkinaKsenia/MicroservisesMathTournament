@@ -1,3 +1,6 @@
+from contextlib import closing
+import sqlite3
+
 from score_harness import event, reserve, running, started, tournament, wait
 
 
@@ -43,6 +46,32 @@ with running() as (host, peer):
     diag = host.request("/internal/diagnostics", role="operator")[1]
     assert diag["quarantine"][0]["id"] == bad["id"] and diag["quarantine"][0]["blocking"]
 
+    def backlog(table, target, key):
+        with closing(sqlite3.connect(host.db)) as db, db:
+            if table == "inbox":
+                sql = """INSERT INTO inbox (Id,TournamentId,GameId,Envelope,Status,Reason,Blocking)
+                         SELECT ?, 'other','other',Envelope,Status,Reason,0 FROM inbox WHERE Id=?"""
+            else:
+                sql = """INSERT INTO outbox (Id,Destination,Envelope,Status,Attempts,NextAttemptMs,LastError)
+                         SELECT ?,Destination,json_set(Envelope,'$.tournamentId','other','$.gameId','other'),
+                                Status,Attempts,NextAttemptMs,LastError FROM outbox WHERE Id=?"""
+            db.executemany(sql, [(f"{i:032x}", target) for i in range(1, 102)])
+
+        def page(query):
+            code, data = host.request("/internal/diagnostics" + query, role="operator")
+            assert code == 200, (code, data)
+            return [x["id"] for x in data[key]]
+
+        first = page("")
+        assert len(first) == 100 and target not in first
+        assert page("?after=" + first[-1]) == [f"{101:032x}", target]
+        assert page("?id=" + target) == [target]
+        assert page("?tournamentId=cup&gameId=g1&limit=1") == [target]
+        assert page("?tournamentId=cup&gameId=g2") == []
+        assert host.request("/internal/diagnostics?limit=101", role="operator")[0] == 400
+
+    backlog("inbox", bad["id"], "quarantine")
+
     host.stop()
     host.start()
     with peer.lock:
@@ -53,6 +82,7 @@ with running() as (host, peer):
     assert host.game()["ready"] and host.game()["cells"]["a"]["task"]["points"] == 17.5
     dead, _ = wait(lambda: next(iter(peer.received(type="ScoresReady", tournamentId="cup")), None))
     wait(lambda: host.request("/internal/diagnostics", role="operator")[1]["deadLetters"])
+    backlog("outbox", dead["id"], "deadLetters")
     retry = "/internal/outbox/" + dead["id"] + "/retry"
     recovery = command("Results now accepts version 2")
     assert host.request(retry, recovery, "checking")[0] == 403

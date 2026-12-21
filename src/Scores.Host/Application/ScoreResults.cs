@@ -36,16 +36,21 @@ internal static class ScoreResults
         if (games.Any(game => game.Official is null))
             return Application.Pending;
 
+        // WinnerDetermined v1 used cumulative points before the place scale was introduced.
         var tournament = context.Tournament!;
         if (tournament.Standings is { } stored)
         {
-            return rows.SequenceEqual(stored) ? Application.Applied : Application.Quarantine("official_winner_conflict", false);
+            return Normalize(rows).SequenceEqual(Normalize(stored)) ? Application.Applied : Application.Quarantine("official_winner_conflict", false);
         }
         if (!rows.Any(row => row.Place == 1) ||
             rows.Any(row => row.Score != games.Sum(game => (decimal)game.Official!.Single(x => x.TeamId == row.TeamId).Points)))
             return Application.Quarantine("official_total_mismatch", false);
-        tournament.Standings = rows;
+        tournament.Standings = Normalize(rows);
         tournament.Completed = true;
         return Application.Applied;
     }
+    private static Standing[] Normalize(Standing[] rows) =>
+        rows.All(row => row.Points == row.Score)
+            ? rows.Select(row => row with { Points = 100 - 2 * (row.Place - 1) }).ToArray()
+            : rows;
 }

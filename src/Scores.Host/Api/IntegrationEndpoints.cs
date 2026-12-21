@@ -67,7 +67,16 @@ internal static class IntegrationEndpoints
         HttpRequest request, ScoresOptions options, IScoreOperations operations, CancellationToken cancellationToken)
     {
         ScoreCredentials.RequireOperator(request, options);
-        return operations.ReadAsync(cancellationToken);
+        var query = request.Query;
+        string? Value(string key) => query.ContainsKey(key) ? query[key].ToString() : null;
+        var filter = new IssueFilter(Value("tournamentId"), Value("gameId"), Value("id"), Value("after"),
+            Value("limit") is not { } raw ? 100 : int.TryParse(raw, out var limit) ? limit : 0);
+        EventProtocol.Check(filter.Limit is >= 1 and <= 100 &&
+            (filter.Id is null || EventProtocol.EventId(filter.Id)) &&
+            (filter.After is null || EventProtocol.EventId(filter.After)) &&
+            (filter.TournamentId is null || EventProtocol.Key(filter.TournamentId)) &&
+            (filter.GameId is null || EventProtocol.Key(filter.GameId)));
+        return operations.ReadAsync(filter, cancellationToken);
     }
 
     private static async Task<IResult> RetryAsync(string id, OperatorCommand command, HttpRequest request,
