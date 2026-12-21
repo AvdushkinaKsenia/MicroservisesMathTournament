@@ -6,6 +6,8 @@
 
 [Исходное задание на Scores](prompts/scores/00-original-scores-brief.md) и [промпт для исправления повтора заменённого вердикта](prompts/scores/05-superseded-verdicts-lsp.md).
 
+[Нагрузка, эксплуатационные маршруты и согласование пределов](scores-scale.md).
+
 ## Конфигурация
 
 | Ключ | Назначение |

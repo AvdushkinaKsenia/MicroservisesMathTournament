@@ -46,3 +46,4 @@ python tests/Scores.Checks/check_simulator_replay.py
 ```powershell
 python tests/Scores.Checks/check_tournament_peer.py
 ```
+[Отдельный нагрузочный сценарий, параметры и права](scores-scale.md).
