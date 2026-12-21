@@ -76,10 +76,27 @@ with running() as (host, peer):
     host.send(corrected)
     assert not host.game(tournament=tid)["ready"]
     new_path = "/internal/quarantine/" + corrected["id"] + "/resolve"
-    assert host.request(new_path, command("Checking sent a corrected manifest", decision="adopt-manifest"),
-                        "operator")[0] == 204
-    wait(lambda: peer.received(type="ScoresReady", tournamentId=tid))
-    assert host.game(tournament=tid)["ready"]
+    board = f"/tournaments/{tid}/scoreboard"
+    with peer.withhold_success_responses("/results"):
+        assert host.request(new_path, command("Checking sent a corrected manifest", decision="adopt-manifest"),
+                            "operator")[0] == 204
+        accepted = wait(lambda: peer.received(type="ScoresReady", tournamentId=tid))[0][0]
+        assert host.game(tournament=tid)["ready"]
+        frozen = host.request(board)[1]
+        ready_id = accepted["id"]
+        stored = host.query("select Status, Envelope from outbox where Id=?", ready_id)
+        assert len(stored) == 1 and stored[0][0] == "Pending", stored
+        # Results has accepted the request. Stop Scores before it sees an acknowledgement.
+        host.stop()
+
+    lost_responses = peer.received(type="ScoresReady", tournamentId=tid)
+    assert lost_responses and all(item == (accepted, None) for item in lost_responses), lost_responses
+    host.start()
+    wait(lambda: host.query("select Status, Envelope from outbox where Id=?", ready_id) == [("Sent", stored[0][1])])
+    assert peer.received(type="ScoresReady", tournamentId=tid) == lost_responses + [(accepted, 202)]
+    assert host.game(tournament=tid)["ready"] and host.request(board)[1] == frozen
+    assert host.query("select count(*) from outbox where json_extract(Envelope,'$.type')='ScoresReady' "
+                      "and json_extract(Envelope,'$.tournamentId')=?", tid) == [(1,)]
     assert host.query("select status from inbox where id=?", original["id"]) == [("Resolved",)]
 
     tid = "conflicting-verdicts"
@@ -148,4 +165,4 @@ with running() as (host, peer):
     assert host.query("select count(*) from outbox where json_extract(Envelope,'$.type')='ScoresReady' "
                       "and json_extract(Envelope,'$.tournamentId')=?", tid) == [(1,)]
 
-print("PASS: audited recovery, superseded verdicts across restarts, live Quarantine and immutable ScoresReady")
+print("PASS: audited recovery, superseded verdicts across restarts, lost ScoresReady response and immutable snapshot")

@@ -44,6 +44,7 @@ class Peer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.messages = []
         self.failure = {}
+        self.response_gates = {}
         self.lock = threading.Lock()
         self.token = ""
         self.producer_tokens = {}
@@ -54,6 +55,18 @@ class Peer(ThreadingHTTPServer):
         with self.lock:
             return [(body, status) for body, status in self.messages
                     if all(body.get(k) == v for k, v in fields.items())]
+
+    @contextlib.contextmanager
+    def withhold_success_responses(self, path):
+        release = threading.Event()
+        with self.lock:
+            self.response_gates[path] = release
+        try:
+            yield
+        finally:
+            with self.lock:
+                del self.response_gates[path]
+            release.set()
 
     def handle_error(self, request, client_address):
         import sys
@@ -72,7 +85,12 @@ class Handler(BaseHTTPRequestHandler):
             token = self.server.producer_tokens.get(content.get("producer"), self.server.token)
             if self.headers.get("Authorization") != "Bearer " + token:
                 status = 403
+            gate = self.server.response_gates.get(self.path) if status == 202 else None
+            if gate is not None:
+                status = None
             self.server.messages.append((content, status))
+        if gate is not None:
+            gate.wait(timeout=10)
         if status is None:
             self.close_connection = True
             return
