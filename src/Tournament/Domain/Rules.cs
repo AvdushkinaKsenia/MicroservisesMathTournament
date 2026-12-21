@@ -19,6 +19,8 @@ internal sealed class RuleViolation(string code, int status) : Exception(code)
 
 internal static class Rules
 {
+    internal const int MaxTasks = 32;
+    internal const int MaxTaskTextLength = 4096;
     internal static void Ensure([DoesNotReturnIf(false)] bool condition, string code, int status = 409)
     {
         if (!condition)
@@ -48,9 +50,10 @@ internal static class Rules
 
     internal static void Validate(GameSettings settings, string gameId) =>
         Ensure(Id(gameId) && settings.Id == gameId && Text(settings.Type, 120) &&
-            settings.Tasks is { Length: >= 1 and <= 32 } &&
+            settings.Tasks is { Length: >= 1 and <= MaxTasks } &&
             settings.Tasks.All(task => task is not null && Id(task.Id) &&
-                Text(task.Statement, 4096) && Text(task.Reference, 4096) && AnswerValue(task.Correct) && AnswerValue(task.Incorrect)) &&
+                Text(task.Statement, MaxTaskTextLength) && Text(task.Reference, MaxTaskTextLength) &&
+                AnswerValue(task.Correct) && AnswerValue(task.Incorrect)) &&
             settings.Tasks.Select(task => task!.Id).Distinct().Count() == settings.Tasks.Length &&
             settings.Modifiers is { Count: >= 1 and <= 16 } &&
             settings.Modifiers.All(modifier => Id(modifier.Key) && FormMultiplier(modifier.Value)) &&

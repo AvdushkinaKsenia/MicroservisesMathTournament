@@ -26,7 +26,7 @@ def request(base, method, path, *, token=None, key=None, revision=None, body=Non
         headers["If-Match"] = f'"{revision}"'
     if body is not None:
         headers["Content-Type"] = "application/json"
-    data = json.dumps(body).encode() if body is not None else None
+    data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None
     try:
         response = urlopen(Request(base + path, data=data, method=method, headers=headers), timeout=10)
     except HTTPError as error:
@@ -79,6 +79,42 @@ def db_state(database):
             db.execute("SELECT Destination, Data FROM outbox ORDER BY Destination").fetchall(),
             db.execute("SELECT StatusCode, Response FROM command_receipts WHERE [Key] = 'start'").fetchall(),
         )
+
+
+def check_game_limits(base, owner, tournament, game):
+    """Use a separate draft so rejected writes and exact revisions can be checked."""
+    limit = 2 * 1024 * 1024
+    path = "/tournaments/limits"
+    expect(base, 201, "POST", "/tournaments", token=owner, key="limits",
+           body={**tournament, "id": "limits"})
+    game_id = "g" * 64
+    route = path + "/games/" + game_id
+    maximum = {**game, "id": game_id, "type": "И" * 120,
+               "modifiers": {f"m{i:063}": 1000000 for i in range(16)},
+               "tasks": [{"id": f"t{i:063}", "statement": "Я" * 4096, "reference": "Ю" * 4096,
+                          "correct": 1000000, "incorrect": -1000000} for i in range(32)]}
+    raw = json.dumps(maximum, ensure_ascii=False).encode("utf-8")
+    escaped = json.dumps(maximum, ensure_ascii=True).encode("ascii")
+    assert 128 * 1024 < len(raw) < len(escaped) < limit
+    for revision, payload in enumerate((raw, escaped, escaped.ljust(limit)), 1):
+        saved = expect(base, 200, "PUT", route, token=owner, key=f"max-{revision}",
+                       revision=revision, body=payload)
+        assert saved["revision"] == revision + 1
+        draft = expect(base, 200, "GET", path, token=owner)
+        assert draft["games"][0]["config"] == maximum
+    expect(base, 413, "PUT", route, token=owner, key="oversize", revision=4,
+           body=escaped.ljust(limit + 1))
+    expect(base, 413, "PATCH", path, token=owner, key="ordinary-limit", revision=4,
+           body=b'{"name":"Changed"}'.ljust(128 * 1024 + 1))
+    for field in ("statement", "reference"):
+        tasks = [*maximum["tasks"]]
+        tasks[0] = {**tasks[0], field: "Я" * 4097}
+        expect(base, 400, "PUT", route, token=owner, key="long-" + field, revision=4,
+               body={**maximum, "tasks": tasks}, code="invalid_game")
+    expect(base, 400, "PUT", route, token=owner, key="too-many", revision=4,
+           body={**maximum, "tasks": maximum["tasks"] + [game["tasks"][0]]}, code="invalid_game")
+    assert expect(base, 200, "GET", path, token=owner) == draft
+    print(f"PASS: game JSON UTF-8 {len(raw)}, escaped {len(escaped)}, {limit} accepted, +1 rejected")
 
 
 def exercise(assembly, dotnet, scratch):
@@ -137,6 +173,7 @@ def exercise(assembly, dotnet, scratch):
                 "tasks": [{"id": "task", "statement": "Private question", "reference": "Private answer",
                            "correct": 10, "incorrect": 0}],
             }
+            check_game_limits(base, owner, tournament, game)
             game_path = cup + "/games/g1"
             expect(base, 200, "PUT", game_path, token=owner, key="game", revision=1, body=game)
             revised_game = {**game, "tasks": [{**game["tasks"][0], "correct": 11},

@@ -12,6 +12,9 @@ namespace MathTournament.TournamentService.Api;
 
 internal static class TournamentEndpoints
 {
+    // Up to six JSON bytes per UTF-16 code unit, plus IDs, numbers and JSON structure.
+    internal const int GameBodyBytes = Rules.MaxTasks * 2 * Rules.MaxTaskTextLength * 6 + 512 * 1024;
+
     internal static void MapTournamentEndpoints(this WebApplication app)
     {
         app.MapGet("/session", (HttpContext http) =>
@@ -55,6 +58,9 @@ internal static class TournamentEndpoints
         organizer.MapPut("/{id}/games/{gameId}", async (string id, string gameId, GameSettings request,
             TournamentCommands commands, HttpContext http, CancellationToken ct) =>
             Result(await commands.ConfigureGame(id, gameId, request, Context(http), ct)))
+            .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(GameBodyBytes))
+            .WithDescription("До 32 задач, по 4096 единиц UTF-16 на условие и эталон. JSON UTF-8 до 2 МиБ.")
+            .Produces(StatusCodes.Status413PayloadTooLarge)
             .Produces<TournamentCommandResponse>();
         organizer.MapDelete("/{id}/games/{gameId}", async (string id, string gameId, TournamentCommands commands,
             HttpContext http, CancellationToken ct) => Result(await commands.DeleteGame(id, gameId, Context(http), ct)))
