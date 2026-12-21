@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Diagnostics;
+using System.Text;
 using MathTournament.Contracts;
 using Microsoft.EntityFrameworkCore;
 
@@ -7,6 +9,7 @@ namespace Scores.Host;
 internal sealed class RelationalScoreState(ScoresDb db, string tournamentId) : IScoreContext
 {
     private readonly Dictionary<string, (GameRecord Row, GameScoreState State)> loadedGames = new(StringComparer.Ordinal);
+    private readonly Dictionary<(Type Type, string Game), object> storedGameRows = [];
     private TournamentRecord? tournamentRow = db.Tournaments.Find(tournamentId);
     private ScoreTournament? tournament;
     private bool tournamentLoaded;
@@ -142,14 +145,18 @@ internal sealed class RelationalScoreState(ScoresDb db, string tournamentId) : I
         {
             record.Completed = aggregate.Completed;
             var finals = db.Set<FinalRow>().Where(x => x.TournamentId == tournamentId);
-            Replace(finals, aggregate.Standings?.Select(x => new FinalRow(tournamentId, x.TeamId, x.Score, x.Place, x.Points)) ?? []);
+            Sync(finals.AsNoTracking(), aggregate.Standings?.Select(x => new FinalRow(tournamentId, x.TeamId, x.Score, x.Place, x.Points)) ?? [],
+                x => x.TeamId);
+            var start = Stopwatch.GetTimestamp();
             var board = ScoreboardProjection.Create(this, record.SnapshotVersion);
             if (!SameSnapshot(record.SnapshotJson, board))
             {
                 board = board with { Version = ++record.SnapshotVersion };
                 record.SnapshotJson = JsonSerializer.Serialize(board, EventProtocol.Json);
                 changed = new(board, record.SnapshotJson);
+                ScoreMetrics.SnapshotBytes.Record(Encoding.UTF8.GetByteCount(record.SnapshotJson));
             }
+            ScoreMetrics.SnapshotSeconds.Record(Stopwatch.GetElapsedTime(start).TotalSeconds);
         }
 
         foreach (var (row, state) in loadedGames.Values)
@@ -175,47 +182,64 @@ internal sealed class RelationalScoreState(ScoresDb db, string tournamentId) : I
         row.AppealsClosed = state.AppealsClosed;
         row.Ready = state.Ready;
         row.HasOfficial = state.Official is not null;
-        Replace(Query<AttemptRow>(id), state.Attempts.Select(x =>
-            new AttemptRow(tournamentId, id, x.Key, x.Value.Status, x.Value.Reason, x.Value.Request?.Deadline)));
-        Replace(Query<AttemptItemRow>(id), state.Attempts.Where(x => x.Value.Request is not null).SelectMany(x =>
+        Sync(Rows<AttemptRow>(id), state.Attempts.Select(x =>
+            new AttemptRow(tournamentId, id, x.Key, x.Value.Status, x.Value.Reason, x.Value.Request?.Deadline)),
+            x => x.AttemptId);
+        Sync(Rows<AttemptItemRow>(id), state.Attempts.Where(x => x.Value.Request is not null).SelectMany(x =>
             x.Value.Request!.TeamIds.Select(value => new AttemptItemRow(tournamentId, id, x.Key, "team", value))
-                .Concat(x.Value.Request.TaskIds.Select(value => new AttemptItemRow(tournamentId, id, x.Key, "task", value)))));
-        Replace(Query<RuleRow>(id), state.Started?.Tasks.Select((x, position) =>
-            new RuleRow(tournamentId, id, x.Id, position, x.Correct, x.Incorrect)) ?? []);
-        Replace(Query<ModifierRow>(id), state.Started?.Modifiers.Select(x =>
-            new ModifierRow(tournamentId, id, x.Key, x.Value)) ?? []);
-        Replace(Query<CellRow>(id), state.Cells.SelectMany(team => team.Value.Select(task =>
-            new CellRow(tournamentId, id, team.Key, task.Key, task.Value.Status, task.Value.Points))));
-        Replace(Query<BindingRow>(id), state.Bindings.Values.Select(x =>
-            new BindingRow(tournamentId, id, x.AnonymousId, x.TeamId, x.TaskId, x.FormType)));
-        Replace(Query<VerdictRow>(id), state.Verdicts.Values.SelectMany(x => x.Values).Select(x =>
+                .Concat(x.Value.Request.TaskIds.Select(value => new AttemptItemRow(tournamentId, id, x.Key, "task", value)))),
+            x => (x.AttemptId, x.Kind, x.Value));
+        Sync(Rows<RuleRow>(id), state.Started?.Tasks.Select((x, position) =>
+            new RuleRow(tournamentId, id, x.Id, position, x.Correct, x.Incorrect)) ?? [], x => x.TaskId);
+        Sync(Rows<ModifierRow>(id), state.Started?.Modifiers.Select(x =>
+            new ModifierRow(tournamentId, id, x.Key, x.Value)) ?? [], x => x.FormType);
+        Sync(Rows<CellRow>(id), state.Cells.SelectMany(team => team.Value.Select(task =>
+            new CellRow(tournamentId, id, team.Key, task.Key, task.Value.Status, task.Value.Points))),
+            x => (x.TeamId, x.TaskId));
+        Sync(Rows<BindingRow>(id), state.Bindings.Values.Select(x =>
+            new BindingRow(tournamentId, id, x.AnonymousId, x.TeamId, x.TaskId, x.FormType)), x => x.AnonymousId);
+        Sync(Rows<VerdictRow>(id), state.Verdicts.Values.SelectMany(x => x.Values).Select(x =>
             new VerdictRow(tournamentId, id, x.Value.AnonymousId, x.Value.Revision, x.EventId,
-                x.Value.Outcome, x.Value.JuryId, x.Value.Authority)));
-        Replace(Query<AliasRow>(id), state.VerdictAliases.Select(x => new AliasRow(tournamentId, id, x.Key, x.Value)));
+                x.Value.Outcome, x.Value.JuryId, x.Value.Authority)), x => (x.AnonymousId, x.Revision));
+        Sync(Rows<AliasRow>(id), state.VerdictAliases.Select(x => new AliasRow(tournamentId, id, x.Key, x.Value)),
+            x => x.EventId);
         var manifests = new[] { (Kind: "team", Value: state.TeamManifest), (Kind: "checks", Value: state.ChecksManifest) }
             .Where(x => x.Value is not null).ToArray();
-        Replace(Query<ManifestRow>(id), manifests.Select(x => new ManifestRow(tournamentId, id, x.Kind, x.Value!.EventId)));
-        Replace(Query<ManifestItemRow>(id), manifests.SelectMany(x => x.Value!.Ids.Select(value =>
-            new ManifestItemRow(tournamentId, id, x.Kind, value))));
-        Replace(Query<GameFinalRow>(id), state.Official?.Select(x =>
-            new GameFinalRow(tournamentId, id, x.TeamId, x.Score, x.Place, x.Points)) ?? []);
+        Sync(Rows<ManifestRow>(id), manifests.Select(x => new ManifestRow(tournamentId, id, x.Kind, x.Value!.EventId)),
+            x => x.Kind);
+        Sync(Rows<ManifestItemRow>(id), manifests.SelectMany(x => x.Value!.Ids.Select(value =>
+            new ManifestItemRow(tournamentId, id, x.Kind, value))), x => (x.Kind, x.Value));
+        Sync(Rows<GameFinalRow>(id), state.Official?.Select(x =>
+            new GameFinalRow(tournamentId, id, x.TeamId, x.Score, x.Place, x.Points)) ?? [], x => x.TeamId);
     }
 
     private IQueryable<T> Query<T>(string gameId) where T : class, IGameRow =>
         db.Set<T>().Where(x => EF.Property<string>(x, "TournamentId") == tournamentId &&
             EF.Property<string>(x, "GameId") == gameId);
 
-    private T[] Rows<T>(string gameId) where T : class, IGameRow => Query<T>(gameId).AsNoTracking().ToArray();
-
-    private void Replace<T>(IQueryable<T> query, IEnumerable<T> values) where T : class
+    private T[] Rows<T>(string gameId) where T : class, IGameRow
     {
-        var next = values.ToArray();
-        var previous = query.AsNoTracking().ToHashSet();
-        if (previous.SetEquals(next))
-            return;
+        var key = (typeof(T), gameId);
+        if (!storedGameRows.TryGetValue(key, out var stored))
+        {
+            stored = Query<T>(gameId).AsNoTracking().ToArray();
+            storedGameRows.Add(key, stored);
+        }
+        return (T[])stored;
+    }
 
-        if (previous.Count > 0)
-            query.ExecuteDelete();
-        db.Set<T>().AddRange(next);
+    private void Sync<T, TKey>(IEnumerable<T> oldRows, IEnumerable<T> values, Func<T, TKey> key)
+        where T : class where TKey : notnull
+    {
+        var existing = oldRows.ToDictionary(key);
+        var table = db.Set<T>();
+        foreach (var value in values)
+        {
+            if (!existing.Remove(key(value), out var prior))
+                table.Add(value);
+            else if (!EqualityComparer<T>.Default.Equals(prior, value))
+                table.Update(value);
+        }
+        table.RemoveRange(existing.Values);
     }
 }

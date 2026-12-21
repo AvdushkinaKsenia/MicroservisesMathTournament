@@ -17,9 +17,12 @@ internal sealed class ScoreOutbox(
         var id = Guid.NewGuid().ToString("N");
         var message = new EventEnvelope<T>(id, version, type, "scores", tournamentId, gameId,
             time.GetUtcNow(), tournamentId, cause, body);
+        var envelope = JsonSerializer.Serialize(message, EventProtocol.Json);
+        if (type == ScoresMessage.ScoresReady)
+            ScoreMetrics.ReadyBytes.Record(Encoding.UTF8.GetByteCount(envelope));
         db.Outbox.Add(new OutboxRecord
         {
-            Id = id, Destination = destination, Envelope = JsonSerializer.Serialize(message, EventProtocol.Json)
+            Id = id, Destination = destination, Envelope = envelope
         });
     }
 
@@ -90,6 +93,14 @@ internal sealed class ScoreOutbox(
                     row.NextAttemptMs = time.GetUtcNow().AddSeconds(Math.Min(60, Math.Pow(2, Math.Min(row.Attempts - 1, 6))))
                         .ToUnixTimeMilliseconds();
                 await db.SaveChangesAsync(cancellationToken);
+                ScoreMetrics.OutboxSend.Add(1, new KeyValuePair<string, object?>("destination", destination),
+                    new KeyValuePair<string, object?>("result", row.Status));
+                if (destination == "results" && row.Status == OutboxStatus.Sent)
+                {
+                    using var document = JsonDocument.Parse(row.Envelope);
+                    var queued = document.RootElement.GetProperty("occurredAt").GetDateTimeOffset();
+                    ScoreMetrics.ReadySeconds.Record(Math.Max(0, (time.GetUtcNow() - queued).TotalSeconds));
+                }
             }
         }
         finally

@@ -4,6 +4,8 @@ namespace MathTournament.Simulation;
 
 internal sealed class SimulatorDb(SimulatorSettings settings)
 {
+    internal const int SchemaVersion = 3;
+
     internal void Migrate()
     {
         using var session = Open(write: true);
@@ -12,7 +14,9 @@ internal sealed class SimulatorDb(SimulatorSettings settings)
             session.Exec(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Infrastructure", "001_initial.sql")));
         if (version is 0 or 1)
             session.Exec(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Infrastructure", "002_demo_delivery.sql")));
-        else if (version != 2)
+        if (version is 0 or 1 or 2)
+            session.Exec(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Infrastructure", "003_load_fixtures.sql")));
+        else if (version != SchemaVersion)
             throw new InvalidOperationException("Unsupported Simulator database schema.");
         session.Commit();
     }

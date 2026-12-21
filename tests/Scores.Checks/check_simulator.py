@@ -1,9 +1,11 @@
 """Local Scores and Simulator, with a Tournament HTTP probe."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import secrets
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import urllib.error
@@ -29,6 +31,7 @@ class Simulator(Host):
         self.scores = scores
         self.forms.token = self.tokens["scores"]
         self.tokens["delivery"] = secrets.token_urlsafe(32)
+        self.tokens["metrics"] = secrets.token_urlsafe(32)
 
     def start(self, enabled=True, tournament_url=None, manual_delivery=False, scores_events_url=None):
         env = os.environ.copy()
@@ -41,6 +44,7 @@ class Simulator(Host):
             "Simulator__ScoresEvents": scores_events_url or self.scores.url + "/internal/events",
             "Simulator__ScoresContextToken": self.scores.tokens["simulator-context"],
             "Simulator__DeliveryToken": self.tokens["delivery"],
+            "Simulator__MetricsToken": self.tokens["metrics"],
             "Simulator__ManualScoresDelivery": str(manual_delivery).lower(),
         })
         self.file = self.log.open("ab")
@@ -92,13 +96,30 @@ def exercise():
         sim = Simulator(directory, scores, forms_peer)
         try:
             fixture = dict(tournamentId="cup", gameId="g1", attemptId="attempt", organizerId="owner")
-            games = ["g1", "g2", "g3"]
+            games = ["g1", "g2", "g3", "g4"]
             projection = event("TournamentStartedForSimulator", dict(teamIds=["a", "b"], gameIds=games), game=None)
             sim.start(enabled=False)
+            assert sim.request("/health/ready") == (200, {"status": "ready", "enabled": False})
+            assert not sim.db.exists()
+            assert sim.metrics()[0] == 401 and sim.metrics("tournament")[0] == 401
+            assert sim.metrics("metrics")[0] == 200
             assert sim.request("/internal/events", projection, "tournament")[0] == 404
             assert sim.request("/internal/fixtures", fixture, "tournament")[0] == 404
             sim.stop()
             sim.start()
+            assert sim.request("/health/live")[0] == sim.request("/health/ready")[0] == 200
+            if os.name != "nt":
+                offline = sim.db.with_suffix(".offline")
+                sim.db.rename(offline)
+                try:
+                    assert sim.request("/health/ready") == (503, {"status": "unready", "reason": "database_unavailable"})
+                    assert not sim.db.exists()
+                finally:
+                    offline.rename(sim.db)
+            with closing(sqlite3.connect(sim.db)) as database, database:
+                database.execute("ALTER TABLE fixture_appeals RENAME TO incomplete_appeals")
+                assert sim.request("/health/ready") == (503, {"status": "unready", "reason": "schema_incomplete"})
+                database.execute("ALTER TABLE incomplete_appeals RENAME TO fixture_appeals")
 
             sim.send(event("ReleaseForms", dict(attemptId="expired")))
             stale = event("ReserveForms", dict(attemptId="expired", deadline=utc(60), teamIds=["a", "b"],
@@ -190,6 +211,14 @@ def exercise():
             final = wait(lambda: result_peer.received(type="ScoresReady", gameId="g3"))[0][0]
             assert len(final["data"]["appliedVerdicts"]) == 2
             assert sim.query("select count(*) from fixture_appeals") == [(2,)]
+
+            elapsed = started("fourth", "g4")
+            elapsed["data"]["solutionsDue"] = utc(-1)
+            sim.send(forms_reservation("fourth", "g4"))
+            sim.send(simulator_start(elapsed))
+            missed_deadline = dict(fixture, attemptId="fourth", gameId="g4")
+            assert sim.request("/internal/fixtures", missed_deadline, "tournament") == (409, {"code": "solutions_closed"})
+            assert sim.query("select count(*) from fixtures where game='g4'") == [(0,)]
         finally:
             sim.stop()
             forms_peer.shutdown()

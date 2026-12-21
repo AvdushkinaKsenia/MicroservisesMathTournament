@@ -3,6 +3,7 @@
     <ProjectReference Include="../Shared.Contracts/Shared.Contracts.csproj" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.15" />
+    <PackageReference Include="prometheus-net" Version="8.2.1" />
   </ItemGroup>
   <ItemGroup>
     <Content Include="Infrastructure/*.sql" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

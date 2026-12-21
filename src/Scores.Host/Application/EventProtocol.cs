@@ -17,7 +17,7 @@ internal static class EventProtocol
         NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.Strict
     };
 
-    internal static void Validate(EventEnvelope<JsonElement> message, string producer)
+    internal static void Validate(EventEnvelope<JsonElement> message, string producer, GameLimits limits)
     {
         if (message.Producer != producer)
             throw new ScoreRequestException(403, "producer_forbidden");
@@ -50,15 +50,15 @@ internal static class EventProtocol
                 var t = Body<TournamentStartedForScores>(message);
                 Check(Text(t.Name, 256) && DistinctKeys(t.GameIds, 1, 32) &&
                     DistinctKeys(t.JuryIds, 1, 200) && Key(t.SeniorJuryId) &&
-                    t.Teams is { Count: >= 2 and <= 200 } &&
+                    t.Teams is { Count: >= 2 } && t.Teams.Count <= limits.Teams &&
                     t.Teams.All(x => x is not null && Key(x.Id) && Text(x.Name, 256)) &&
-                    DistinctKeys(t.Teams.Select(x => x.Id).ToArray(), 2, 200));
+                    DistinctKeys(t.Teams.Select(x => x.Id).ToArray(), 2, limits.Teams));
                 break;
             case PreparationMessage.ReserveScoreboard:
                 var r = Body<ReserveScoreboard>(message);
                 Check(Key(r.AttemptId) && Utc(r.Deadline) &&
-                    DistinctKeys(r.TeamIds, 2, 200) && DistinctKeys(r.TaskIds, 1, 200) &&
-                    r.TeamIds.Count * r.TaskIds.Count <= 4096);
+                    DistinctKeys(r.TeamIds, 2, limits.Teams) && DistinctKeys(r.TaskIds, 1, limits.Tasks) &&
+                    limits.Fits(r.TeamIds.Count, r.TaskIds.Count));
                 break;
             case PreparationMessage.ReleaseScoreboard:
                 Check(Key(Body<ReleaseReservation>(message).AttemptId));
@@ -66,9 +66,9 @@ internal static class EventProtocol
             case GameStartedForScores.MessageType:
                 var g = Body<GameStartedForScores>(message);
                 Check(Key(g.AttemptId) && Utc(g.SolutionsDue) && Utc(g.AppealsDue) &&
-                    g.AppealsDue >= g.SolutionsDue && g.Tasks is { Count: >= 1 and <= 200 } &&
+                    g.AppealsDue >= g.SolutionsDue && g.Tasks is { Count: >= 1 } && g.Tasks.Count <= limits.Tasks &&
                     g.Tasks.All(x => x is not null && Key(x.Id) && Bounded(x.Correct) && Bounded(x.Incorrect)) &&
-                    DistinctKeys(g.Tasks.Select(x => x.Id).ToArray(), 1, 200) &&
+                    DistinctKeys(g.Tasks.Select(x => x.Id).ToArray(), 1, limits.Tasks) &&
                     g.Modifiers is { Count: >= 1 and <= 32 } &&
                     g.Modifiers.All(x => Key(x.Key) && x.Value > 0 && Bounded(x.Value)));
                 break;
@@ -87,18 +87,18 @@ internal static class EventProtocol
                      v.Revision == 2 && v.Outcome is "AppealUpheld" or "AppealRejected"));
                 break;
             case ScoresMessage.TeamSealed:
-                Check(DistinctKeys(Body<TeamManifest>(message).AnonymousIds, 0, 4096));
+                Check(DistinctKeys(Body<TeamManifest>(message).AnonymousIds, 0, limits.Cells));
                 break;
             case ScoresMessage.ChecksSealed:
                 var ids = Body<ChecksManifest>(message).VerdictEventIds;
-                Check(DistinctKeys(ids, 0, 8192) && ids.All(EventId));
+                Check(DistinctKeys(ids, 0, limits.Verdicts) && ids.All(EventId));
                 break;
             case TournamentResultMessage.GameFinalized:
             case TournamentResultMessage.WinnerDetermined:
                 var standings = Body<Standing[]>(message);
-                Check(standings.Length is >= 2 and <= 200 &&
+                Check(standings.Length >= 2 && standings.Length <= limits.Teams &&
                     standings.All(x => x is not null && Key(x.TeamId) && x.Place >= 1 && x.Place <= standings.Length) &&
-                    DistinctKeys(standings.Select(x => x.TeamId).ToArray(), 2, 200));
+                    DistinctKeys(standings.Select(x => x.TeamId).ToArray(), 2, limits.Teams));
                 break;
         }
     }

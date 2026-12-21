@@ -1,10 +1,11 @@
 using System.Globalization;
+using System.Diagnostics;
 using System.Text.Json;
 using MathTournament.Contracts;
 
 namespace MathTournament.Simulation;
 
-internal sealed class SimulatorHandler(SimulatorDb db, SimulatorJuryClient juryClient, TimeProvider time)
+internal sealed partial class SimulatorHandler(SimulatorDb db, SimulatorSettings settings, SimulatorJuryClient juryClient, TimeProvider time)
 {
     internal void Recover()
     {
@@ -39,7 +40,9 @@ internal sealed class SimulatorHandler(SimulatorDb db, SimulatorJuryClient juryC
         {
             using var first = JsonDocument.Parse(old);
             using var next = JsonDocument.Parse(envelope);
-            SimWire.Require(JsonElement.DeepEquals(first.RootElement, next.RootElement), "event_id_conflict", 409);
+            var same = JsonElement.DeepEquals(first.RootElement, next.RootElement);
+            SimulatorMetrics.Inbox.Add(1, new KeyValuePair<string, object?>("result", same ? "duplicate" : "conflict"));
+            SimWire.Require(same, "event_id_conflict", 409);
             return;
         }
 
@@ -69,6 +72,7 @@ internal sealed class SimulatorHandler(SimulatorDb db, SimulatorJuryClient juryC
                 catch (JsonException) { error = "invalid_event_data"; }
                 session.Exec("UPDATE receipts SET status=$status, reason=$reason WHERE id=$id",
                     ("status", error is null ? "applied" : "quarantine"), ("reason", error), ("id", item.Id));
+                SimulatorMetrics.Inbox.Add(1, new KeyValuePair<string, object?>("result", error is null ? "applied" : "quarantine"));
                 progressed = true;
             }
         } while (progressed);
@@ -114,7 +118,7 @@ internal sealed class SimulatorHandler(SimulatorDb db, SimulatorJuryClient juryC
                 return Start(session, scope, game!, forms.AttemptId, forms.SolutionsDue, forms.AppealsDue);
             case GameStartedForSimulator.MessageType:
                 var demo = SimWire.Body<GameStartedForSimulator>(item);
-                SimWire.Require(SimWire.Keys(demo.TaskIds, 1, 200) && SimWire.Keys(demo.FormTypes, 1, 32), "invalid_demo_start");
+                SimWire.Require(SimWire.Keys(demo.TaskIds, 1, settings.TaskLimit) && SimWire.Keys(demo.FormTypes, 1, 32), "invalid_demo_start");
                 return Start(session, scope, game!, demo.AttemptId, demo.SolutionsDue, demo.AppealsDue, demo);
             case TournamentResultMessage.SolutionsClosed:
             case TournamentResultMessage.AppealsClosed:
@@ -124,9 +128,9 @@ internal sealed class SimulatorHandler(SimulatorDb db, SimulatorJuryClient juryC
         }
     }
 
-    private static void ApplyProjection(SimSession session, Scope scope, TournamentStartedForSimulator projection)
+    private void ApplyProjection(SimSession session, Scope scope, TournamentStartedForSimulator projection)
     {
-        SimWire.Require(SimWire.Keys(projection.TeamIds, 2, 200) && SimWire.Keys(projection.GameIds, 1, 32), "invalid_projection");
+        SimWire.Require(SimWire.Keys(projection.TeamIds, 2, settings.TeamLimit) && SimWire.Keys(projection.GameIds, 1, 32), "invalid_projection");
         var alreadyStarted = session.One("SELECT has_projection FROM tournaments WHERE id=$t", r => r.GetBoolean(0), ("t", scope.Tournament));
         if (alreadyStarted)
         {
@@ -150,7 +154,8 @@ internal sealed class SimulatorHandler(SimulatorDb db, SimulatorJuryClient juryC
     {
         var request = SimWire.Body<ReserveForms>(item);
         SimWire.Require(SimWire.Key(request.AttemptId) && Utc(request.Deadline) &&
-            SimWire.Keys(request.TeamIds, 2, 200) && SimWire.Keys(request.TaskIds, 1, 200) &&
+            SimWire.Keys(request.TeamIds, 2, settings.TeamLimit) && SimWire.Keys(request.TaskIds, 1, settings.TaskLimit) &&
+            (!settings.LoadEnabled || (long)request.TeamIds.Count * request.TaskIds.Count <= 12500) &&
             SimWire.Keys(request.FormTypes, 1, 32), "invalid_reservation");
         var prior = Reservation(session, scope, request.AttemptId);
         if (prior?.Status == "released")
@@ -253,10 +258,11 @@ internal sealed class SimulatorHandler(SimulatorDb db, SimulatorJuryClient juryC
             WHERE tournament=$t AND game=$g AND attempt=$a ORDER BY anonymous
             """, r => (Anonymous: r.GetString(0), Verdict: r.GetString(1),
                 Appeal: r.IsDBNull(2) ? null : r.GetString(2)), scope.Attempt(game.Attempt!));
+        var seals = new List<string>(2);
         if ((solutions || game.SolutionsClosed) && !game.TeamSealed)
         {
-            Send(session, scope, "scores", "team", ScoresMessage.TeamSealed,
-                new TeamManifest(facts.Select(x => x.Anonymous).ToArray()), item.Id);
+            seals.Add(Send(session, scope, "scores", "team", ScoresMessage.TeamSealed,
+                new TeamManifest(facts.Select(x => x.Anonymous).ToArray()), item.Id));
             session.Exec("UPDATE games SET team_sealed=1 WHERE tournament=$t AND game=$g", scope.Parameters);
         }
 
@@ -264,14 +270,17 @@ internal sealed class SimulatorHandler(SimulatorDb db, SimulatorJuryClient juryC
         {
             var verdicts = facts.SelectMany(x => x.Appeal is null ? [x.Verdict] : new[] { x.Verdict, x.Appeal })
                 .Order(StringComparer.Ordinal).ToArray();
-            Send(session, scope, "scores", "checking", ScoresMessage.ChecksSealed, new ChecksManifest(verdicts), item.Id);
+            seals.Add(Send(session, scope, "scores", "checking", ScoresMessage.ChecksSealed, new ChecksManifest(verdicts), item.Id));
             session.Exec("UPDATE games SET checks_sealed=1 WHERE tournament=$t AND game=$g", scope.Parameters);
         }
+        if (seals.Count > 0 && IsLoadFixture(session, scope.Attempt(game.Attempt!)))
+            ScheduleLoad(session, scope, game.Attempt!, seals);
         return true;
     }
 
     internal async Task CreateFixtureAsync(DemoFixtureRequest command, CancellationToken ct)
     {
+        var start = Stopwatch.GetTimestamp();
         SimWire.Require(SimWire.Key(command.TournamentId) && SimWire.Key(command.GameId) &&
             SimWire.Key(command.AttemptId) && SimWire.Key(command.OrganizerId), "invalid_fixture");
         var scope = new Scope(command.TournamentId, command.GameId);
@@ -327,6 +336,8 @@ internal sealed class SimulatorHandler(SimulatorDb db, SimulatorJuryClient juryC
                 """, [..args, ("anonymous", anonymous), ("verdict", verdict), ("appealVerdict", appealVerdict)]);
         }
         session.Commit();
+        SimulatorMetrics.Generated.Add(teams.Length);
+        SimulatorMetrics.GenerationSeconds.Record(Stopwatch.GetElapsedTime(start).TotalSeconds);
     }
 
     private static GameState RequireFixtureOpen(SimSession session, Scope scope, DemoFixtureRequest command, DateTimeOffset now)

@@ -1,9 +1,15 @@
+from contextlib import closing
+import os
+import sqlite3
+
 from score_harness import event, reserve, running, started, tournament, wait
 
 with running() as (host, peer):
     tables = {row[0].lower() for row in host.query("select name from sqlite_master where type='table'")}
     assert {"__efmigrationshistory", "games", "inbox", "operator_audit", "outbox", "tournaments"} <= tables
     assert any("InitialScores" in migration for (migration,) in host.query("select migrationid from __efmigrationshistory"))
+    assert host.request("/health/live")[0] == host.request("/health/ready")[0] == 200
+    assert host.metrics()[0] == host.metrics("tournament")[0] == 403
 
     projection = tournament()
     assert host.request("/internal/events", projection)[0] == 401
@@ -56,6 +62,7 @@ with running() as (host, peer):
     reserved = host.game(tournament=tournament_id)
     assert reserved["attempts"] == {attempt_id: {"status": "Reserved"}}
     assert reserved["started"] is None and not reserved["cells"]
+    assert "scores_reservation_seconds" in host.metrics("operator")[1]
 
     host.stop()
     host.start()
@@ -70,5 +77,20 @@ with running() as (host, peer):
     host.send(start)
     host.send(dict(start, id=event("unused", None)["id"]))
     assert host.game(tournament=tournament_id) == activated
+    code, metrics = host.metrics("operator")
+    assert code == 200 and "scores_sql_commands" in metrics and "scores_snapshot_seconds" in metrics
+    assert "reserved-attempt" not in metrics and host.tokens["operator"] not in metrics
+    if os.name != "nt":
+        moved = host.db.with_suffix(".offline")
+        host.db.rename(moved)
+        try:
+            assert host.request("/health/ready") == (503, {"status": "unready", "reason": "database_unavailable"})
+            assert not host.db.exists()
+        finally:
+            moved.rename(host.db)
+    with closing(sqlite3.connect(host.db)) as database, database:
+        database.execute("ALTER TABLE score_cells RENAME TO incomplete_cells")
+    assert host.request("/health/live")[0] == 200
+    assert host.request("/health/ready") == (503, {"status": "unready", "reason": "schema_incomplete"})
 
 print("PASS: EF migration, authenticated HTTP, pending and reserved restart, release tombstone, 2x2 matrix, retries and stable start")

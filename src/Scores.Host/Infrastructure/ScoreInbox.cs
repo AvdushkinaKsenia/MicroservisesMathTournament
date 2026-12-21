@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Diagnostics;
 using MathTournament.Contracts;
 using Microsoft.EntityFrameworkCore;
 
@@ -13,31 +14,56 @@ internal sealed class ScoreInbox(IDbContextFactory<ScoresDb> factory, ScoreWrite
 {
     internal async Task ReceiveAsync(EventEnvelope<JsonElement> message, CancellationToken cancellationToken)
     {
+        var rejected = await ReceiveBatchAsync([message], cancellationToken);
+        if (rejected[0] is { } error)
+            throw error;
+    }
+
+    internal async Task<ScoreRequestException?[]> ReceiveBatchAsync(
+        IReadOnlyList<EventEnvelope<JsonElement>> messages, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
         await writes.Gate.WaitAsync(cancellationToken);
         try
         {
             await using var db = await factory.CreateDbContextAsync(cancellationToken);
             await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-            var prior = await db.Inbox.FindAsync([message.Id], cancellationToken);
-            var payload = JsonSerializer.Serialize(message, EventProtocol.Json);
-            if (prior is not null)
+            var errors = new ScoreRequestException?[messages.Count];
+            var inserted = new List<InboxRecord>(messages.Count);
+            for (var index = 0; index < messages.Count; index++)
             {
-                using var original = JsonDocument.Parse(prior.Envelope);
-                using var incoming = JsonDocument.Parse(payload);
-                if (!JsonElement.DeepEquals(original.RootElement, incoming.RootElement))
-                    throw new ScoreRequestException(409, "event_id_conflict");
-                return;
+                var message = messages[index];
+                var prior = await db.Inbox.FindAsync([message.Id], cancellationToken);
+                var payload = JsonSerializer.Serialize(message, EventProtocol.Json);
+                if (prior is not null)
+                {
+                    using var original = JsonDocument.Parse(prior.Envelope);
+                    using var incoming = JsonDocument.Parse(payload);
+                    if (!JsonElement.DeepEquals(original.RootElement, incoming.RootElement))
+                    {
+                        ScoreMetrics.Conflicts.Add(1, new KeyValuePair<string, object?>("kind", "transport"));
+                        errors[index] = new(409, "event_id_conflict");
+                    }
+                    else
+                        ScoreMetrics.Duplicates.Add(1, new KeyValuePair<string, object?>("kind", "transport"));
+                    continue;
+                }
+                var receipt = new InboxRecord
+                {
+                    Id = message.Id, TournamentId = message.TournamentId, GameId = message.GameId, Envelope = payload
+                };
+                db.Inbox.Add(receipt);
+                inserted.Add(receipt);
             }
-
-            var receipt = new InboxRecord
-            {
-                Id = message.Id, TournamentId = message.TournamentId, GameId = message.GameId, Envelope = payload
-            };
-            db.Inbox.Add(receipt);
-            var snapshot = await DrainAsync(db, message.TournamentId, receipt, cancellationToken);
+            if (inserted.Count == 0)
+                return errors;
+            var snapshot = await DrainAsync(db, messages[0].TournamentId, inserted, cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             feed.Committed(snapshot);
+            if (messages[0].Type == PreparationMessage.ReserveScoreboard)
+                ScoreMetrics.ReservationSeconds.Record(Stopwatch.GetElapsedTime(started).TotalSeconds);
+            return errors;
         }
         finally
         {
@@ -58,7 +84,7 @@ internal sealed class ScoreInbox(IDbContextFactory<ScoresDb> factory, ScoreWrite
             {
                 await using var db = await factory.CreateDbContextAsync(cancellationToken);
                 await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
-                var snapshot = await DrainAsync(db, tournament, null, cancellationToken);
+                var snapshot = await DrainAsync(db, tournament, [], cancellationToken);
                 await db.SaveChangesAsync(cancellationToken);
                 await tx.CommitAsync(cancellationToken);
                 feed.Committed(snapshot);
@@ -105,7 +131,7 @@ internal sealed class ScoreInbox(IDbContextFactory<ScoresDb> factory, ScoreWrite
 
             receipt.Blocking = false;
             OperatorAuditLog.Append(db, operation, id, command, request.ReplacementId, time);
-            var snapshot = await DrainAsync(db, receipt.TournamentId, null, cancellationToken, context =>
+            var snapshot = await DrainAsync(db, receipt.TournamentId, [], cancellationToken, context =>
             {
                 if (request.Decision == "adopt-manifest")
                     ResetManifest(context, receipt);
@@ -192,13 +218,16 @@ internal sealed class ScoreInbox(IDbContextFactory<ScoresDb> factory, ScoreWrite
             TournamentStartedForScores.MessageType || ScoreResults.IsResult(original.Type);
     }
 
-    private async Task<ScoreboardSnapshot?> DrainAsync(ScoresDb db, string tournamentId, InboxRecord? incoming,
+    private async Task<ScoreboardSnapshot?> DrainAsync(ScoresDb db, string tournamentId, IReadOnlyList<InboxRecord> incoming,
         CancellationToken cancellationToken, Action<RelationalScoreState>? before = null)
     {
         var context = new RelationalScoreState(db, tournamentId);
-        var receipts = await db.Inbox.Where(x => x.TournamentId == tournamentId).ToListAsync(cancellationToken);
-        if (incoming is not null)
-            receipts.Add(incoming);
+        var stored = db.Inbox.Where(x => x.TournamentId == tournamentId);
+        if (before is null)
+            stored = stored.Where(x => x.Status == InboxStatus.Pending || x.Status == InboxStatus.Quarantine ||
+                x.Status == InboxStatus.Resolved);
+        var receipts = await stored.ToListAsync(cancellationToken);
+        receipts.AddRange(incoming);
         context.Events = receipts;
         before?.Invoke(context);
 
@@ -222,6 +251,8 @@ internal sealed class ScoreInbox(IDbContextFactory<ScoresDb> factory, ScoreWrite
                     outcome.Conflict is null ? InboxStatus.Applied : InboxStatus.Quarantine;
                 receipt.Reason = outcome.Conflict;
                 receipt.Blocking = outcome.Conflict is not null && outcome.Blocking;
+                if (outcome.Conflict is not null)
+                    ScoreMetrics.Conflicts.Add(1, new KeyValuePair<string, object?>("kind", "domain"));
                 progress = true;
             }
             if (context.Projection is { } projection)

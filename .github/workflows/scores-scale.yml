@@ -1,0 +1,27 @@
+name: Scores load smoke
+
+on:
+  push:
+    branches: [service/scores]
+  pull_request:
+    paths:
+      - src/Scores.Host/**
+      - src/Simulator/**
+      - src/Shared.Contracts/**
+      - tests/Scores.Checks/**
+      - .github/workflows/scores-scale.yml
+
+permissions:
+  contents: read
+
+jobs:
+  service-load-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - run: dotnet build MathTournament.sln
+      - run: python3 -B tests/Scores.Checks/load_simulator.py --size 10x10 --restart --reorder --deadline 90

@@ -55,6 +55,7 @@ internal static class ScoreFacts
                 return context.WasSuperseded(message.GameId!, verdict) ? Application.Skip : Conflict(game, "verdict_conflict");
             if (!game.Ready)
                 game.VerdictAliases.Add(message.Id, prior.EventId);
+            ScoreMetrics.Duplicates.Add(1, new KeyValuePair<string, object?>("kind", "verdict"));
             return Application.Applied;
         }
         if (game.Ready)
@@ -97,6 +98,7 @@ internal static class ScoreFacts
             game.Verdicts.Add(verdict.AnonymousId, revisions = []);
         revisions.Add(verdict.Revision, new(message.Id, verdict));
         game.VerdictAliases.Add(message.Id, message.Id);
+        ScoreMetrics.Verdicts.Add(1, new KeyValuePair<string, object?>("revision", verdict.Revision));
         return Application.Applied;
     }
 

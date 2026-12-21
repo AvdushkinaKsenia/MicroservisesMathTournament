@@ -36,12 +36,16 @@ internal sealed class ScoreboardFeed(IDbContextFactory<ScoresDb> factory, ScoreW
             {
                 subscriptions.TryGetValue(id, out var group);
                 if (subscriptionCount >= options.MaxSseConnections || (group?.Count ?? 0) >= options.MaxSsePerTournament)
+                {
+                    ScoreMetrics.SseRejected.Add(1);
                     throw new ScoreRequestException(429, "scoreboard_subscription_limit");
+                }
                 if (group is null)
                     subscriptions.Add(id, group = []);
                 var subscription = new ScoreSubscription(snapshot, Remove);
                 group.Add(subscription);
                 subscriptionCount++;
+                ScoreMetrics.SseActive.Add(1);
                 return subscription;
             }
         }
@@ -66,9 +70,11 @@ internal sealed class ScoreboardFeed(IDbContextFactory<ScoresDb> factory, ScoreW
         if (cache.TryGetValue<ScoreboardSnapshot>(id, out var found))
         {
             Interlocked.Increment(ref hits);
+            ScoreMetrics.Cache.Add(1, new KeyValuePair<string, object?>("result", "hit"));
             return found;
         }
         Interlocked.Increment(ref misses);
+        ScoreMetrics.Cache.Add(1, new KeyValuePair<string, object?>("result", "miss"));
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var json = await db.Tournaments.AsNoTracking().Where(x => x.Id == id)
             .Select(x => x.SnapshotJson).SingleOrDefaultAsync(cancellationToken);
@@ -91,6 +97,7 @@ internal sealed class ScoreboardFeed(IDbContextFactory<ScoresDb> factory, ScoreW
             if (subscriptions.TryGetValue(id, out var group) && group.Remove(subscription))
             {
                 subscriptionCount--;
+                ScoreMetrics.SseActive.Add(-1);
                 if (group.Count == 0)
                     subscriptions.Remove(id);
             }

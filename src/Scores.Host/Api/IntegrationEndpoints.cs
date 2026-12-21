@@ -13,7 +13,8 @@ internal static class IntegrationEndpoints
             .WithDescription("Authorization: Bearer configured for the envelope producer. The producer, message type and version are checked together.")
             .Accepts<EventEnvelope<JsonElement>>("application/json")
             .Produces(202).Produces<ApiError>(400).Produces<ApiError>(401)
-            .Produces<ApiError>(403).Produces<ApiError>(409).Produces(413).Produces<ApiError>(415);
+            .Produces<ApiError>(403).Produces<ApiError>(409).Produces(413).Produces<ApiError>(415)
+            .Produces<ApiError>(429);
         app.MapGet("/internal/diagnostics", DiagnosticsAsync)
             .WithSummary("Read Scores operational diagnostics (Operator)")
             .WithDescription("Authorization: Bearer configured for Scores Operator. Lists at most 100 conflicts and 100 dead letters.")
@@ -31,7 +32,7 @@ internal static class IntegrationEndpoints
     }
 
     private static async Task<IResult> ReceiveAsync(
-        HttpRequest request, ScoresOptions options, ScoreInbox inbox, CancellationToken cancellationToken)
+        HttpRequest request, ScoresOptions options, ScoreInbox inbox, ScoreFactIngress facts, CancellationToken cancellationToken)
     {
         var producer = ScoreCredentials.Producer(request, options);
         if (producer is null)
@@ -49,8 +50,11 @@ internal static class IntegrationEndpoints
                 !EventProtocol.UtcText(json.RootElement.GetProperty("occurredAt")))
                 throw new JsonException("Invalid envelope");
             var message = json.RootElement.Deserialize<EventEnvelope<JsonElement>>(EventProtocol.Json)!;
-            EventProtocol.Validate(message, producer);
-            await inbox.ReceiveAsync(message, cancellationToken);
+            EventProtocol.Validate(message, producer, options.GameLimits);
+            if (ScoreFacts.IsFact(message.Type))
+                await facts.ReceiveAsync(message, cancellationToken);
+            else
+                await inbox.ReceiveAsync(message, cancellationToken);
             return Results.Accepted();
         }
         catch (JsonException)

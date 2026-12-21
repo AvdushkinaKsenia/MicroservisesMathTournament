@@ -132,7 +132,7 @@ with running() as (host, peer):
                                                    "members", "reference", "enhanced"))
     code, openapi = host.request("/openapi/v1.json")
     assert code == 200
-    assert set(openapi["paths"]) == {"/health", "/internal/events", "/internal/diagnostics",
+    assert set(openapi["paths"]) == {"/health", "/health/live", "/health/ready", "/metrics", "/internal/events", "/internal/diagnostics",
                                     "/internal/outbox/{id}/retry", "/internal/quarantine/{id}/resolve",
                                     "/tournaments/{id}/scoreboard", "/tournaments/{id}/games/{gameId}/scores",
                                     "/tournaments/{id}/scoreboard/stream"}

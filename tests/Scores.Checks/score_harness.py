@@ -45,6 +45,8 @@ class Peer(ThreadingHTTPServer):
         self.messages = []
         self.failure = {}
         self.response_gates = {}
+        self.payloads = {}
+        self.forward = None
         self.lock = threading.Lock()
         self.token = ""
         self.producer_tokens = {}
@@ -76,7 +78,8 @@ class Peer(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        content = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        payload = self.rfile.read(int(self.headers["Content-Length"]))
+        content = json.loads(payload)
         with self.server.lock:
             failures = self.server.failure.get(self.path, [])
             status = failures.pop(0) if failures else 202
@@ -88,7 +91,11 @@ class Handler(BaseHTTPRequestHandler):
             gate = self.server.response_gates.get(self.path) if status == 202 else None
             if gate is not None:
                 status = None
+        if status == 202 and self.server.forward:
+            status = self.server.forward(self.path, payload)
+        with self.server.lock:
             self.server.messages.append((content, status))
+            self.server.payloads[content["id"]] = payload
         if gate is not None:
             gate.wait(timeout=10)
         if status is None:
@@ -201,6 +208,15 @@ class Host:
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         connection.request("GET", path)
         return connection, connection.getresponse()
+
+    def metrics(self, role=None):
+        authorization = {"Authorization": "Bearer " + self.tokens[role]} if role else {}
+        try:
+            response = urllib.request.urlopen(urllib.request.Request(self.url + "/metrics", headers=authorization), timeout=10)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            return response.status, response.read().decode()
 
 
 @contextlib.contextmanager

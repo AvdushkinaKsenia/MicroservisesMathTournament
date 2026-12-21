@@ -110,7 +110,7 @@ with running(simulator_context=True) as (original, original_results), tempfile.T
         sim.start(manual_delivery=True, scores_events_url=target)
         status, history = sim.request("/internal/demo/deliveries/old-tournament/old-game/old-attempt", role="delivery")
         assert status == 200 and history == [dict(id=archived, type="TeamSealed", revision=None, status="sent")]
-        assert sim.query("pragma user_version") == [(2,)]
+        assert sim.query("pragma user_version") == [(3,)]
 
         projection = roster(["g1"])
         reservation = reserve()

@@ -12,7 +12,8 @@ internal sealed record ScoresOptions(
     string? SimulatorContextToken,
     int MaxSseConnections,
     int MaxSsePerTournament,
-    int CacheSeconds)
+    int CacheSeconds,
+    GameLimits GameLimits)
 {
     internal static ScoresOptions Load(IConfiguration config)
     {
@@ -66,6 +67,7 @@ internal sealed record ScoresOptions(
             new SqliteConnectionStringBuilder { DataSource = path, DefaultTimeout = 5 }.ToString(),
             Destination("TournamentEvents"), Destination("ResultsEvents"), incoming, service, operatorToken, simulatorToken,
             Limit("MaxSseConnections", 64, 1024), Limit("MaxSsePerTournament", 16, 1024),
-            Limit("CacheSeconds", 10, 300));
+            Limit("CacheSeconds", 10, 300),
+            section.GetValue("LargeGamesEnabled", false) ? GameLimits.Scale : GameLimits.Standard);
     }
 }
