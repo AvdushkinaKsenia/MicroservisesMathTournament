@@ -66,7 +66,7 @@ class Recipient(BaseHTTPRequestHandler):
         pass
 
 
-def verify_delivery(base, database, restart, operator):
+def verify_delivery(base, database, restart, operator, cases):
     deadline = time.monotonic() + 35
 
     def wait_for(expected):
@@ -87,6 +87,10 @@ def verify_delivery(base, database, restart, operator):
 
     def legacy_schema():
         with closing(sqlite3.connect(database)) as conn, conn:
+            for cup, bad, _, _ in cases:
+                conn.execute("UPDATE Games SET SolutionsClosed=1, AppealsClosed=1 WHERE TournamentId=?", (cup,))
+                conn.execute("UPDATE InboxMessages SET Status='Processed', LastError=NULL, ProcessedAtUtc=ReceivedAtUtc "
+                             "WHERE Id=?", (bad,))
             conn.execute("ALTER TABLE OutboxDeliveries DROP COLUMN DestinationUrl")
             for table in ("GameWindows", "GameClosures", "TournamentTeams", "ScoresSnapshots"):
                 conn.execute(f"DROP TABLE {table}")
@@ -119,7 +123,7 @@ def verify_delivery(base, database, restart, operator):
     print("PASS: Scores receives immediately, only Tournament retries after 503, process restart and operator recovery.")
 
 
-def exercise(base, tokens, database, restart):
+def exercise(base, tokens, database, restart, operator):
     next_id = 0
 
     def send(tournament, kind, game, data, producer="tournament", version=1, *, event_id=None, expected=202):
@@ -256,6 +260,35 @@ def exercise(base, tokens, database, restart):
     assert [(row["teamId"], row["totalPoints"], row["isWinner"]) for row in final["standings"]] == [
         ("a", 200, True), ("b", 196, False)]
 
+    cases = []
+    windows = {"SolutionsClosed": SOLUTIONS, "AppealsClosed": APPEALS}
+    for kind, due in windows.items():
+        cup = "legacy-" + kind.lower()
+        begin(cup, ["a", "b"], ["g1"])
+        send(cup, "GameStartedForResults", "g1", {"solutionsDue": SOLUTIONS, "appealsDue": APPEALS})
+        for window, deadline in windows.items():
+            if window == kind:
+                bad = send(cup, window, "g1", NOW)
+                inbox_state(bad, lambda row: row[0] == "Quarantined")
+            else:
+                inbox_state(send(cup, window, "g1", deadline), lambda row: row[0] == "Processed")
+        cases.append((cup, bad, kind, due))
+
+    verify_delivery(base, database, restart, operator, cases)
+    restart()
+    for cup, bad, kind, due in cases:
+        inbox_state(bad, lambda row: row[0] == "Quarantined")
+        ready = send(cup, "ScoresReady", "g1", snapshot, "scores", 2)
+        inbox_state(ready, lambda row: row[0] == "Processed")
+        with closing(sqlite3.connect(database)) as conn:
+            flags = conn.execute("SELECT SolutionsClosed, AppealsClosed, Finalized FROM Games WHERE TournamentId=?",
+                                 (cup,)).fetchone()
+            assert flags == (kind != "SolutionsClosed", kind != "AppealsClosed", 0), flags
+            assert not conn.execute("SELECT 1 FROM OutboxMessages WHERE TournamentId=?", (cup,)).fetchone()
+        send(cup, kind, "g1", due)
+        wait_game(cup, "g1")
+    print("PASS: stale closure flags reconciled, only a confirmed deadline permits finalization")
+
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parents[1]
@@ -303,8 +336,7 @@ if __name__ == "__main__":
                     "/ops/quarantine/{eventId}/resolve",
                     "/api/tournaments/{tournamentId}/standings",
                 } <= set(openapi["paths"])
-                exercise(base, tokens, folder / "results.db", restart)
-                verify_delivery(base, folder / "results.db", restart, env["Results__Operator__ApiKey"])
+                exercise(base, tokens, folder / "results.db", restart, env["Results__Operator__ApiKey"])
             except Exception:
                 log.seek(0)
                 print(log.read().decode(errors="replace")[-5000:])
