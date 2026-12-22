@@ -182,9 +182,13 @@ public static class QuarantineEndpoints
 
             var last = messages[^1];
 
+            var cursorTimestamp = DateTime.SpecifyKind(
+                last.ReceivedAtUtc,
+                DateTimeKind.Utc);
+
             nextCursor = WebEncoders.Base64UrlEncode(
                 JsonSerializer.SerializeToUtf8Bytes(
-                    new Cursor(last.ReceivedAtUtc, last.Id)));
+                    new Cursor(cursorTimestamp, last.Id)));
         }
 
         return Results.Ok(new
