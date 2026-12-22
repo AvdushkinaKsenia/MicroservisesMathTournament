@@ -29,6 +29,9 @@ jobs:
       - name: Results HTTP and process restart
         run: python3 -B tests/results_http.py
 
+      - name: Results Quarantine HTTP and cursor pagination
+        run: python3 -B tests/results_quarantine_http.py
+
       - name: Results Outbox HTTP failure scenarios
         run: python3 -B tests/results_outbox_http.py
 

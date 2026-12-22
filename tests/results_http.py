@@ -16,6 +16,7 @@ import tempfile
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from urllib.parse import urlencode
 
 
 NOW = datetime(2090, 5, 1, 10, tzinfo=timezone.utc).isoformat()
@@ -276,6 +277,29 @@ def exercise(base, tokens, database, restart, operator):
 
     verify_delivery(base, database, restart, operator, cases)
     restart()
+
+    for cup, bad, kind, due in cases:
+        inbox_state(
+            bad,
+            lambda row: row[0] == "Quarantined"
+        )
+
+        request = Request(
+            base + "/ops/quarantine/?" + urlencode({
+                "eventId": bad
+            }),
+            headers={
+                "Authorization": "Bearer " + operator
+            }
+        )
+
+        with urlopen(request, timeout=5) as response:
+            quarantine = json.load(response)
+
+        assert [
+            item["id"] for item in quarantine["items"]
+        ] == [bad], (cup, kind, quarantine)
+
     for cup, bad, kind, due in cases:
         inbox_state(bad, lambda row: row[0] == "Quarantined")
         ready = send(cup, "ScoresReady", "g1", snapshot, "scores", 2)

@@ -1,12 +1,18 @@
+
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using MathTournament.ResultsService.Infrastructure.Persistence;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 
 namespace MathTournament.ResultsService.Api;
 
 public static class QuarantineEndpoints
 {
+    private sealed record Cursor(DateTime ReceivedAtUtc, string Id);
+
     public static IEndpointRouteBuilder MapQuarantineEndpoints(
         this IEndpointRouteBuilder app)
     {
@@ -35,11 +41,125 @@ public static class QuarantineEndpoints
             return Results.Unauthorized();
         }
 
-        var messages = await db.InboxMessages
+        var query = context.Request.Query;
+
+        if (!TryReadSingle(query, "limit", out var limitText)
+            || !TryReadSingle(query, "cursor", out var cursorText)
+            || !TryReadSingle(query, "tournamentId", out var tournamentId)
+            || !TryReadSingle(query, "gameId", out var gameId)
+            || !TryReadSingle(query, "eventId", out var eventId))
+        {
+            return Results.BadRequest(new
+            {
+                error = "invalid_query_parameters"
+            });
+        }
+
+        var limit = 100;
+
+        if (limitText is not null
+            && (!int.TryParse(
+                    limitText,
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out limit)
+                || limit is < 1 or > 100))
+        {
+            return Results.BadRequest(new
+            {
+                error = "invalid_limit"
+            });
+        }
+
+        if (tournamentId is { Length: > 200 }
+            || gameId is { Length: > 200 }
+            || eventId is { Length: > 200 })
+        {
+            return Results.BadRequest(new
+            {
+                error = "invalid_filter"
+            });
+        }
+
+        Cursor? cursor = null;
+
+        if (cursorText is not null)
+        {
+            try
+            {
+                var bytes = WebEncoders.Base64UrlDecode(cursorText);
+                cursor = JsonSerializer.Deserialize<Cursor>(bytes);
+            }
+            catch (Exception error) when (
+                error is JsonException
+                    or FormatException
+                    or ArgumentException)
+            {
+                return Results.BadRequest(new
+                {
+                    error = "invalid_cursor"
+                });
+            }
+
+            if (cursor is null
+                || cursor.ReceivedAtUtc == default
+                || cursor.ReceivedAtUtc.Kind != DateTimeKind.Utc
+                || string.IsNullOrWhiteSpace(cursor.Id)
+                || cursor.Id.Length > 200)
+            {
+                return Results.BadRequest(new
+                {
+                    error = "invalid_cursor"
+                });
+            }
+        }
+
+        var pending = db.InboxMessages
             .AsNoTracking()
-            .Where(x => x.Status == InboxStatuses.Quarantined)
+            .Where(x => x.Status == InboxStatuses.Quarantined);
+
+        if (tournamentId is not null)
+        {
+            pending = pending.Where(
+                x => x.TournamentId == tournamentId);
+        }
+
+        if (gameId is not null)
+        {
+            pending = pending.Where(
+                x => x.GameId == gameId);
+        }
+
+        if (eventId is not null)
+        {
+            // Обычное событие находится по собственному ID.
+            //
+            // При конфликте повторной доставки Inbox хранит отдельную
+            // служебную запись conflict-..., а исходный ID находится
+            // в LastError. Поддерживаем оба варианта поиска.
+            var conflictReference =
+                $"Conflicting payload for event ID '{eventId}'.";
+
+            pending = pending.Where(x =>
+                x.Id == eventId
+                || x.LastError == conflictReference);
+        }
+
+        if (cursor is not null)
+        {
+            // Исключающий курсор по паре ReceivedAtUtc + Id.
+            // Второй ключ обеспечивает однозначный порядок при
+            // одинаковом времени получения нескольких событий.
+            pending = pending.Where(x =>
+                x.ReceivedAtUtc > cursor.ReceivedAtUtc
+                || (x.ReceivedAtUtc == cursor.ReceivedAtUtc
+                    && string.Compare(x.Id, cursor.Id) > 0));
+        }
+
+        var messages = await pending
             .OrderBy(x => x.ReceivedAtUtc)
-            .Take(100)
+            .ThenBy(x => x.Id)
+            .Take(limit + 1)
             .Select(x => new
             {
                 x.Id,
@@ -54,10 +174,47 @@ public static class QuarantineEndpoints
             })
             .ToListAsync(cancellationToken);
 
+        string? nextCursor = null;
+
+        if (messages.Count > limit)
+        {
+            messages.RemoveAt(limit);
+
+            var last = messages[^1];
+
+            nextCursor = WebEncoders.Base64UrlEncode(
+                JsonSerializer.SerializeToUtf8Bytes(
+                    new Cursor(last.ReceivedAtUtc, last.Id)));
+        }
+
         return Results.Ok(new
         {
-            items = messages
+            items = messages,
+            nextCursor
         });
+    }
+
+    private static bool TryReadSingle(
+        IQueryCollection query,
+        string name,
+        out string? value)
+    {
+        value = null;
+
+        if (!query.TryGetValue(name, out var values))
+        {
+            return true;
+        }
+
+        if (values.Count != 1
+            || string.IsNullOrWhiteSpace(values[0]))
+        {
+            return false;
+        }
+
+        value = values[0];
+
+        return true;
     }
 
     private static async Task<IResult> ResolveQuarantinedEvent(
@@ -172,7 +329,8 @@ public static class QuarantineEndpoints
             {
                 var game = await db.Games
                     .FirstOrDefaultAsync(
-                        x => x.TournamentId == message.TournamentId && x.GameId == message.GameId,
+                        x => x.TournamentId == message.TournamentId
+                            && x.GameId == message.GameId,
                         cancellationToken);
 
                 if (game?.Finalized == true)
