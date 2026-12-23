@@ -60,8 +60,13 @@ internal sealed class TournamentProgress(
                 return "result_already_recorded";
             }
 
-            if (!isGame && !WinnerPoints.TryNormalize(standings, out standings))
-                return "official_winner_points_mismatch";
+            if (!isGame)
+            {
+                if (!WinnerPoints.TryNormalize(standings, out standings))
+                    return "official_winner_points_mismatch";
+                if (AllGamesCompleted(tournament) && !await MatchesGameTotals(tournament, standings, ct))
+                    return "official_total_mismatch";
+            }
 
             outcome = new TournamentOutcome(tournament.Id, key, message.Id,
                 JsonSerializer.Serialize(standings, TournamentCommands.Json));
@@ -95,11 +100,15 @@ internal sealed class TournamentProgress(
             // Keep the audit and all resulting state transitions in the same transaction.
             await db.SaveChangesAsync(ct);
             var outcome = await db.Outcomes.FindAsync([conflict.TournamentId, conflict.GameKey], ct);
+            // A rejected deferred winner may already have been replaced. Resolving its
+            // historical conflict must not apply a different accepted event.
+            if (outcome is null || outcome.EventId != conflict.AcceptedEventId)
+                return true;
             var tournament = await db.Aggregates.SingleAsync(item => item.Id == conflict.TournamentId, ct);
             if (conflict.GameKey == TournamentResultKey)
-                await CompleteTournament(tournament, outcome!, ct);
+                await CompleteTournament(tournament, outcome, ct);
             else
-                await CompleteGame(tournament, tournament.Games.Single(game => game.Id == conflict.GameKey), outcome!, ct);
+                await CompleteGame(tournament, tournament.Games.Single(game => game.Id == conflict.GameKey), outcome, ct);
             return true;
         }, ct);
     }
@@ -162,7 +171,21 @@ internal sealed class TournamentProgress(
 
     private async Task CompleteTournament(Tournament tournament, TournamentOutcome outcome, CancellationToken ct)
     {
-        if (outcome.Applied || await HasUnresolvedConflict(outcome, ct) || !tournament.TryComplete())
+        if (outcome.Applied || !AllGamesCompleted(tournament))
+            return;
+
+        // A winner may arrive before the last official game. Do not trust its totals
+        // until every accepted game result is available, including tracked changes.
+        if (!await MatchesGameTotals(tournament, ReadStandings(outcome.Payload), ct))
+        {
+            var receipt = await db.Inbox.FindAsync([outcome.EventId], ct);
+            if (receipt is not null)
+                receipt.RejectionCode = "official_total_mismatch";
+            db.Outcomes.Remove(outcome);
+            return;
+        }
+
+        if (await HasUnresolvedConflict(outcome, ct) || !tournament.TryComplete())
             return;
 
         outcome.Applied = true;
@@ -172,9 +195,26 @@ internal sealed class TournamentProgress(
                 tournament.Id, null, ReadStandings(outcome.Payload), outcome.EventId);
     }
 
+    private static bool AllGamesCompleted(Tournament tournament) =>
+        tournament.Games.Count > 0 && tournament.Games.All(game => game.Status == GameStatus.Completed);
+
+    private async Task<bool> MatchesGameTotals(Tournament tournament, Standing[] standings, CancellationToken ct)
+    {
+        var totals = tournament.Teams.ToDictionary(team => team.Id, _ => 0m, StringComparer.Ordinal);
+        foreach (var game in tournament.Games)
+        {
+            var outcome = await db.Outcomes.FindAsync([tournament.Id, game.Id], ct);
+            if (outcome is not { Applied: true })
+                return false;
+            foreach (var row in ReadStandings(outcome.Payload))
+                totals[row.TeamId] += row.Points;
+        }
+        return standings.All(row => totals[row.TeamId] == row.Score);
+    }
+
     private Task<bool> HasUnresolvedConflict(TournamentOutcome outcome, CancellationToken ct) =>
         db.ResultConflicts.AnyAsync(item => item.TournamentId == outcome.TournamentId &&
-            item.GameKey == outcome.GameKey && item.ResolvedAt == null, ct);
+            item.GameKey == outcome.GameKey && item.AcceptedEventId == outcome.EventId && item.ResolvedAt == null, ct);
 
     private static Standing[] ReadStandings(string payload)
     {
