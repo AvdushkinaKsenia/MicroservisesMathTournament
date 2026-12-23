@@ -154,16 +154,16 @@ def main(first_points):
                     scores.send(result)
                     assert request(tour, "POST", "/internal/events", token=scores.tokens["results"], body=result)[0] == 202
                     wait(lambda: state()["games"][number - 1]["status"] == "Completed")
-                def publish(points, expected):
+                def publish(points, expected, totals=(200, 196), code="official_winner_points_mismatch"):
                     winners = event("WinnerDetermined",
-                                    [dict(teamId="a", score=200, place=1, points=points[0]),
-                                     dict(teamId="b", score=196, place=2, points=points[1])],
+                                    [dict(teamId="a", score=totals[0], place=1, points=points[0]),
+                                     dict(teamId="b", score=totals[1], place=2, points=points[1])],
                                     game=None, producer="results")
                     scores.send(winners)
                     status, body = request(tour, "POST", "/internal/events", token=scores.tokens["results"], body=winners)
                     assert status == expected, (status, body)
                     if expected == 409:
-                        assert body["code"] == "official_winner_points_mismatch"
+                        assert body["code"] == code
                         assert scores.query("select status, reason from inbox where id=?", winners["id"]) == [
                             ("Quarantine", body["code"])]
                         assert state()["status"] == "Running" and not scores.request(board)[1]["complete"]
@@ -172,6 +172,8 @@ def main(first_points):
 
                 for invalid in [(200, 98), (100, 196), (99, 98)]:
                     publish(invalid, 409)
+                publish((100, 98), 409, (201, 195), "official_total_mismatch")
+                publish((201, 195), 409, (201, 195), "official_total_mismatch")
                 publish(first_points, 202)
                 with closing(sqlite3.connect(root / "tournament.db")) as db:
                     payload, = db.execute("SELECT Payload FROM tournament_outcomes WHERE GameKey=''").fetchone()
