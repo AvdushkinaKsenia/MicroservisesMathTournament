@@ -43,7 +43,7 @@ def configure(base, tokens, *, is_demo=False, windows=((3, 10), (2, 2))):
     expect(base, 200, "POST", CUP + "/start", token=owner, key="tournament-start", revision=6)
 
 
-def exercise(dotnet, assembly, scratch, probe, replies):
+def exercise(dotnet, assembly, scratch, probe, replies, *, invalid_early=False):
     tokens = {name: secrets.token_hex(32) for name in ("owner", "captain-a", "captain-b", "operator")}
     environment = tournament_environment(scratch, probe, replies, tokens)
     environment["TournamentAuth__Actors__operator__Role"] = "Operator"
@@ -106,10 +106,14 @@ def exercise(dotnet, assembly, scratch, probe, replies):
             legacy = [dict(row, points=row["score"]) for row in final_places]
             for invalid in ([legacy[0], final_places[1]], [dict(final_places[0], points=99), final_places[1]]):
                 event("results", "WinnerDetermined", None, invalid, status=409, code="official_winner_points_mismatch")
-            winner = event("results", "WinnerDetermined", None, legacy)
-            event("results", "WinnerDetermined", None, final_places)
-            expect(base, 409, "POST", "/internal/events", token=replies["results"],
-                   body={**winner, "data": final_places}, code="event_id_payload_conflict")
+            wrong_totals = [dict(final_places[0], score=201), dict(final_places[1], score=195)]
+            if invalid_early:
+                winner = event("results", "WinnerDetermined", None, wrong_totals)
+            else:
+                winner = event("results", "WinnerDetermined", None, legacy)
+                event("results", "WinnerDetermined", None, final_places)
+                expect(base, 409, "POST", "/internal/events", token=replies["results"],
+                       body={**winner, "data": final_places}, code="event_id_payload_conflict")
             finalized = event("results", "GameFinalized", "g1", first_places)
             expect(base, 202, "POST", "/internal/events", token=replies["results"], body=finalized)
             expect(base, 409, "POST", "/internal/events", token=replies["results"],
@@ -161,6 +165,18 @@ def exercise(dotnet, assembly, scratch, probe, replies):
             delivery("SolutionsClosed", "g2")
             delivery("AppealsClosed", "g2")
             event("results", "GameFinalized", "g2", first_places)
+            if invalid_early:
+                assert tournament()["status"] == "Running"
+                expect(base, 409, "POST", "/internal/events", token=replies["results"],
+                       body=winner, code="official_total_mismatch")
+                stop(process)
+                process, base = launch(dotnet, assembly, scratch, environment, log)
+                assert tournament()["status"] == "Running"
+                expect(base, 409, "POST", "/internal/events", token=replies["results"],
+                       body=winner, code="official_total_mismatch")
+                event("results", "WinnerDetermined", None, wrong_totals,
+                      status=409, code="official_total_mismatch")
+                winner = event("results", "WinnerDetermined", None, final_places)
             last = tournament()
             assert last["status"] == "Completed" and all(game["status"] == "Completed" for game in last["games"])
             event("results", "GameFinalized", "g2", list(reversed(first_places)))
@@ -191,13 +207,15 @@ if __name__ == "__main__":
         raise SystemExit(f"Build Tournament first. Assembly not found: {dll}")
     peer_tokens = {peer: secrets.token_hex(32) for peer in ("scores", "forms", "results")}
     reply_tokens = {peer: secrets.token_hex(32) for peer in peer_tokens}
-    with IntegrationProbe(peer_tokens) as probe, tempfile.TemporaryDirectory(prefix="tournament-results-") as directory:
-        probe.failed_reserve = True
-        server = threading.Thread(target=probe.serve_forever, daemon=True)
-        server.start()
-        try:
-            exercise(os.environ.get("DOTNET_HOST_PATH", "dotnet"), dll, Path(directory), probe, reply_tokens)
-        finally:
-            probe.shutdown()
-            server.join()
+    for invalid_early in (False, True):
+        with IntegrationProbe(peer_tokens) as probe, tempfile.TemporaryDirectory(prefix="tournament-results-") as directory:
+            probe.failed_reserve = True
+            server = threading.Thread(target=probe.serve_forever, daemon=True)
+            server.start()
+            try:
+                exercise(os.environ.get("DOTNET_HOST_PATH", "dotnet"), dll, Path(directory), probe, reply_tokens,
+                         invalid_early=invalid_early)
+            finally:
+                probe.shutdown()
+                server.join()
     print("Tournament results passed: deadline recovery, pending and reordered results, deduplication, and completion.")
