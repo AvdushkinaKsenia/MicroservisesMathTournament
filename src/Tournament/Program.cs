@@ -40,7 +40,10 @@ builder.Services.AddAuthorizationBuilder()
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    foreach (var policy in new[] { "public", "registration", "organizer", "operator", "session" })
+    options.AddPolicy("public", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.User.IsInRole(TournamentIdentity.Organizer) ? "organizer-read" : "public-read",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 200, Window = TimeSpan.FromMinutes(1) }));
+    foreach (var policy in new[] { "registration", "organizer", "operator", "session" })
         options.AddFixedWindowLimiter(policy, limiter =>
         {
             limiter.PermitLimit = 200;

@@ -81,6 +81,9 @@ def exercise_operations(dotnet, assembly, scratch, probe, replies):
             for _ in range(200):
                 expect(base, 200, "GET", "/tournaments")
             expect(base, 429, "GET", "/tournaments")
+            expect(base, 429, "GET", "/tournaments", token="invalid")
+            expect(base, 200, "GET", "/tournaments", token=owner)
+            expect(base, 404, "GET", CUP, token=owner)
             expect(base, 200, "GET", DIAGNOSTICS, token=operator)
             expect(base, 401, "GET", DIAGNOSTICS)
             expect(base, 403, "GET", DIAGNOSTICS, token=owner)

@@ -24,7 +24,7 @@ internal sealed class TournamentProgress(
             "invalid_result_envelope", 400);
         var standings = ReadStandings(message.Data);
 
-        return inbox.ReceiveWithDecision(message, async () =>
+        return inbox.ReceiveWithDecision(message, async receipt =>
         {
             var tournament = await db.Aggregates.SingleOrDefaultAsync(item => item.Id == message.TournamentId, ct);
             Rules.Ensure(tournament is not null, "tournament_not_found", 404);
@@ -43,13 +43,26 @@ internal sealed class TournamentProgress(
                 Rules.Ensure(game.Status != GameStatus.Configured, "game_not_started");
             }
 
+            if (isGame && !WinnerPoints.HasPlacePoints(standings))
+                return "official_game_points_mismatch";
+            if (!isGame && !WinnerPoints.TryNormalize(standings, out standings))
+                return "official_winner_points_mismatch";
+            if (!WinnerPoints.HasConsistentPlaces(standings))
+                return "official_place_mismatch";
+            if (!isGame && AllGamesCompleted(tournament) && !await MatchesGameTotals(tournament, standings, ct))
+                return "official_total_mismatch";
+
             var outcome = await db.Outcomes.FindAsync([tournament.Id, key], ct);
             if (outcome is not null)
             {
                 var accepted = ReadStandings(outcome.Payload);
                 if (isGame ? standings.SequenceEqual(accepted)
-                    : WinnerPoints.Normalize(standings).SequenceEqual(WinnerPoints.Normalize(accepted)))
+                    : standings.SequenceEqual(WinnerPoints.Normalize(accepted)))
+                {
+                    if (!isGame && !outcome.Applied)
+                        receipt.OriginalEventId = outcome.EventId;
                     return null;
+                }
 
                 db.ResultConflicts.Add(new ResultConflict
                 {
@@ -59,15 +72,6 @@ internal sealed class TournamentProgress(
                 });
                 return "result_already_recorded";
             }
-
-            if (isGame && !WinnerPoints.HasPlacePoints(standings))
-                return "official_game_points_mismatch";
-            if (!isGame && !WinnerPoints.TryNormalize(standings, out standings))
-                return "official_winner_points_mismatch";
-            if (!WinnerPoints.HasConsistentPlaces(standings))
-                return "official_place_mismatch";
-            if (!isGame && AllGamesCompleted(tournament) && !await MatchesGameTotals(tournament, standings, ct))
-                return "official_total_mismatch";
 
             outcome = new TournamentOutcome(tournament.Id, key, message.Id,
                 JsonSerializer.Serialize(standings, TournamentCommands.Json));
@@ -197,7 +201,24 @@ internal sealed class TournamentProgress(
             outcome = replacement;
         }
 
-        if (await HasUnresolvedConflict(outcome, ct) || !tournament.TryComplete())
+        // With all games confirmed the totals, places and points uniquely determine
+        // the winner table. Discard only alternatives disproved by those facts.
+        var alternatives = await db.ResultConflicts.Where(c => c.TournamentId == tournament.Id &&
+            c.GameKey == TournamentResultKey && c.AcceptedEventId == outcome.EventId && c.ResolvedAt == null)
+            .ToListAsync(ct);
+        var confirmed = WinnerPoints.Normalize(ReadStandings(outcome.Payload));
+        foreach (var alternative in alternatives)
+        {
+            var other = ReadStandings(alternative.IncomingPayload);
+            if (WinnerPoints.TryNormalize(other, out other) && WinnerPoints.HasConsistentPlaces(other) &&
+                other.SequenceEqual(confirmed))
+                continue;
+
+            alternative.ResolvedAt = clock.GetUtcNow();
+            alternative.ResolvedBy = "system";
+            alternative.ResolutionReason = "Accepted winner confirmed against all official games.";
+        }
+        if (alternatives.Any(c => c.ResolvedAt == null) || !tournament.TryComplete())
             return;
 
         outcome.Applied = true;

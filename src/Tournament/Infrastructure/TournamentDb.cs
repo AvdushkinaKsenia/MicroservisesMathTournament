@@ -76,6 +76,7 @@ internal sealed record CommandReceipt(string Actor, string Key, string Fingerpri
 
 internal sealed record InboxMessage(string Id, string Fingerprint)
 {
+    public string? OriginalEventId { get; set; }
     public string? RejectionCode { get; set; }
 }
 

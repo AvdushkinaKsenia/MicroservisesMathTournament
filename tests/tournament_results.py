@@ -109,12 +109,17 @@ def exercise(dotnet, assembly, scratch, probe, replies, *, invalid_early=False, 
             wrong_totals = [dict(final_places[0], score=201), dict(final_places[1], score=195)]
             if invalid_early:
                 winner = event("results", "WinnerDetermined", None, wrong_totals)
+                duplicate = event("results", "WinnerDetermined", None, list(reversed(wrong_totals)))
             else:
                 winner = event("results", "WinnerDetermined", None, legacy)
                 event("results", "WinnerDetermined", None, final_places)
                 expect(base, 409, "POST", "/internal/events", token=replies["results"],
                        body={**winner, "data": final_places}, code="event_id_payload_conflict")
+            event("results", "WinnerDetermined", None, [dict(final_places[0], points=99), final_places[1]],
+                  status=409, code="official_winner_points_mismatch")
             finalized = event("results", "GameFinalized", "g1", first_places)
+            event("results", "GameFinalized", "g1", [dict(first_places[0], points=99), first_places[1]],
+                  status=409, code="official_game_points_mismatch")
             expect(base, 202, "POST", "/internal/events", token=replies["results"], body=finalized)
             expect(base, 409, "POST", "/internal/events", token=replies["results"],
                    body={**finalized, "data": [{**first_places[0], "score": 15}, first_places[1]]},
@@ -162,6 +167,9 @@ def exercise(dotnet, assembly, scratch, probe, replies, *, invalid_early=False, 
                                   status=409, code="result_already_recorded")
                 stop(process)
                 process, base = launch(dotnet, assembly, scratch, environment, log)
+            if not invalid_early:
+                incorrect = event("results", "WinnerDetermined", None, wrong_totals,
+                                  status=409, code="result_already_recorded")
             second = start_game("g2")
             assert second["solutionsDue"] == second["appealsDue"]
             both_closed = wait_for(lambda: game("g2"),
@@ -194,6 +202,14 @@ def exercise(dotnet, assembly, scratch, probe, replies, *, invalid_early=False, 
                 event("results", "WinnerDetermined", None, wrong_totals,
                       status=409, code="official_total_mismatch")
                 winner = event("results", "WinnerDetermined", None, final_places)
+            if invalid_early:
+                expect(base, 409, "POST", "/internal/events", token=replies["results"],
+                       body=duplicate, code="official_total_mismatch")
+                expect(base, 409, "POST", "/internal/events", token=replies["results"],
+                       body={**duplicate, "data": final_places}, code="event_id_payload_conflict")
+            if not invalid_early:
+                audit = expect(base, 200, "GET", path, token=tokens["operator"])
+                assert any(row["incomingEventId"] == incorrect["id"] and row["resolvedBy"] == "system" for row in audit)
             last = tournament()
             assert last["status"] == "Completed" and all(game["status"] == "Completed" for game in last["games"])
             event("results", "GameFinalized", "g2", list(reversed(first_places)))
@@ -207,7 +223,7 @@ def exercise(dotnet, assembly, scratch, probe, replies, *, invalid_early=False, 
             assert expect(base, 200, "GET", answers)[0]["reference"] == "Answer"
             assert tournament()["revision"] == last["revision"]
             event("results", "WinnerDetermined", None, [dict(final_places[0], points=99), final_places[1]],
-                  status=409, code="result_already_recorded")
+                  status=409, code="official_winner_points_mismatch")
             for kind in ("SolutionsClosed", "AppealsClosed"):
                 assert len({msg["id"] for msg in probe.messages(kind)}) == 4, (kind, probe.messages(kind))
     except Exception:

@@ -309,6 +309,9 @@ namespace MathTournament.TournamentService.Infrastructure.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("OriginalEventId")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("RejectionCode")
                         .HasColumnType("TEXT");
 
