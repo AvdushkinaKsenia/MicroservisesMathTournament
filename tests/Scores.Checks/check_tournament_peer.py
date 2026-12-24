@@ -151,13 +151,29 @@ def main(first_points):
                                    [dict(teamId="a", score=7, place=1, points=100),
                                     dict(teamId="b", score=2, place=2, points=98)],
                                    game=game_id, producer="results", cause=received[0][0]["id"])
+                    for places, points, reason in [
+                        ((1, 2), (99, 98), "official_game_points_mismatch"),
+                        ((2, 1), (98, 100), "official_place_mismatch"),
+                        ((1, 1), (100, 100), "official_place_mismatch"),
+                    ]:
+                        invalid = event("GameFinalized",
+                                        [dict(row, place=place, points=value)
+                                         for row, place, value in zip(result["data"], places, points)],
+                                        game=game_id, producer="results", cause=received[0][0]["id"])
+                        scores.send(invalid)
+                        code, error = request(tour, "POST", "/internal/events", token=scores.tokens["results"], body=invalid)
+                        assert code == 409 and error["code"] == reason, (code, error)
+                        assert scores.query("select status, reason from inbox where id=?", invalid["id"]) == [
+                            ("Quarantine", reason)]
+                        assert state()["games"][number - 1]["status"] != "Completed"
+                        assert scores.request(board)[1]["games"][number - 1]["status"] == "Scored"
                     scores.send(result)
                     assert request(tour, "POST", "/internal/events", token=scores.tokens["results"], body=result)[0] == 202
                     wait(lambda: state()["games"][number - 1]["status"] == "Completed")
-                def publish(points, expected, totals=(200, 196), code="official_winner_points_mismatch"):
+                def publish(points, expected, totals=(200, 196), code="official_winner_points_mismatch", places=(1, 2)):
                     winners = event("WinnerDetermined",
-                                    [dict(teamId="a", score=totals[0], place=1, points=points[0]),
-                                     dict(teamId="b", score=totals[1], place=2, points=points[1])],
+                                    [dict(teamId="a", score=totals[0], place=places[0], points=points[0]),
+                                     dict(teamId="b", score=totals[1], place=places[1], points=points[1])],
                                     game=None, producer="results")
                     scores.send(winners)
                     status, body = request(tour, "POST", "/internal/events", token=scores.tokens["results"], body=winners)
@@ -174,6 +190,9 @@ def main(first_points):
                     publish(invalid, 409)
                 publish((100, 98), 409, (201, 195), "official_total_mismatch")
                 publish((201, 195), 409, (201, 195), "official_total_mismatch")
+                publish((98, 100), 409, code="official_place_mismatch", places=(2, 1))
+                publish((200, 196), 409, code="official_place_mismatch", places=(2, 1))
+                publish((100, 100), 409, code="official_place_mismatch", places=(1, 1))
                 publish(first_points, 202)
                 with closing(sqlite3.connect(root / "tournament.db")) as db:
                     payload, = db.execute("SELECT Payload FROM tournament_outcomes WHERE GameKey=''").fetchone()

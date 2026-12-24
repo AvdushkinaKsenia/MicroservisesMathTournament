@@ -28,6 +28,10 @@ internal static class ScoreResults
                     Application.Quarantine("official_game_conflict", false);
             if (rows.Any(row => row.Score != game.Cells[row.TeamId].Values.Sum(cell => cell.Points)))
                 return Application.Quarantine("official_score_mismatch", false);
+            if (!WinnerPoints.HasPlacePoints(rows))
+                return Application.Quarantine("official_game_points_mismatch", false);
+            if (!WinnerPoints.HasConsistentPlaces(rows))
+                return Application.Quarantine("official_place_mismatch", false);
             game.Official = rows;
             return Application.Applied;
         }
@@ -44,8 +48,9 @@ internal static class ScoreResults
         }
         if (!WinnerPoints.TryNormalize(rows, out var normalized))
             return Application.Quarantine("official_winner_points_mismatch", false);
-        if (!rows.Any(row => row.Place == 1) ||
-            rows.Any(row => row.Score != games.Sum(game => (decimal)game.Official!.Single(x => x.TeamId == row.TeamId).Points)))
+        if (!WinnerPoints.HasConsistentPlaces(normalized))
+            return Application.Quarantine("official_place_mismatch", false);
+        if (rows.Any(row => row.Score != games.Sum(game => (decimal)game.Official!.Single(x => x.TeamId == row.TeamId).Points)))
             return Application.Quarantine("official_total_mismatch", false);
         tournament.Standings = normalized;
         tournament.Completed = true;
