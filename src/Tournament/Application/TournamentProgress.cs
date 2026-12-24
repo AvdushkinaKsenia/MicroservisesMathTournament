@@ -60,13 +60,14 @@ internal sealed class TournamentProgress(
                 return "result_already_recorded";
             }
 
-            if (!isGame)
-            {
-                if (!WinnerPoints.TryNormalize(standings, out standings))
-                    return "official_winner_points_mismatch";
-                if (AllGamesCompleted(tournament) && !await MatchesGameTotals(tournament, standings, ct))
-                    return "official_total_mismatch";
-            }
+            if (isGame && !WinnerPoints.HasPlacePoints(standings))
+                return "official_game_points_mismatch";
+            if (!isGame && !WinnerPoints.TryNormalize(standings, out standings))
+                return "official_winner_points_mismatch";
+            if (!WinnerPoints.HasConsistentPlaces(standings))
+                return "official_place_mismatch";
+            if (!isGame && AllGamesCompleted(tournament) && !await MatchesGameTotals(tournament, standings, ct))
+                return "official_total_mismatch";
 
             outcome = new TournamentOutcome(tournament.Id, key, message.Id,
                 JsonSerializer.Serialize(standings, TournamentCommands.Json));
@@ -176,13 +177,24 @@ internal sealed class TournamentProgress(
 
         // A winner may arrive before the last official game. Do not trust its totals
         // until every accepted game result is available, including tracked changes.
-        if (!await MatchesGameTotals(tournament, ReadStandings(outcome.Payload), ct))
+        var rows = ReadStandings(outcome.Payload);
+        var rejection = !WinnerPoints.TryNormalize(rows, out rows) ? "official_winner_points_mismatch"
+            : !WinnerPoints.HasConsistentPlaces(rows) ? "official_place_mismatch"
+            : !await MatchesGameTotals(tournament, rows, ct) ? "official_total_mismatch" : null;
+        if (rejection is not null)
         {
             var receipt = await db.Inbox.FindAsync([outcome.EventId], ct);
             if (receipt is not null)
-                receipt.RejectionCode = "official_total_mismatch";
+                receipt.RejectionCode = rejection;
             db.Outcomes.Remove(outcome);
-            return;
+            var replacement = await FindConfirmedWinner(tournament, outcome.EventId, ct);
+            if (replacement is null)
+                return;
+
+            // Free the aggregate key inside the same write transaction.
+            await db.SaveChangesAsync(ct);
+            db.Outcomes.Add(replacement);
+            outcome = replacement;
         }
 
         if (await HasUnresolvedConflict(outcome, ct) || !tournament.TryComplete())
@@ -193,6 +205,32 @@ internal sealed class TournamentProgress(
         if (tournament.IsDemo && configuration.GetValue<bool>("Demo:Enabled"))
             outbox.Enqueue(IntegrationPeers.Simulator, TournamentResultMessage.TournamentCompleted,
                 tournament.Id, null, ReadStandings(outcome.Payload), outcome.EventId);
+    }
+
+    private async Task<TournamentOutcome?> FindConfirmedWinner(Tournament tournament, string rejectedId, CancellationToken ct)
+    {
+        var candidates = await db.ResultConflicts.Where(c => c.TournamentId == tournament.Id &&
+            c.GameKey == TournamentResultKey && c.AcceptedEventId == rejectedId && c.ResolvedAt == null)
+            .OrderBy(c => c.Id).ToListAsync(ct);
+        foreach (var candidate in candidates)
+        {
+            var rows = ReadStandings(candidate.IncomingPayload);
+            if (!WinnerPoints.TryNormalize(rows, out rows) || !WinnerPoints.HasConsistentPlaces(rows) ||
+                !await MatchesGameTotals(tournament, rows, ct))
+                continue;
+
+            var receipt = await db.Inbox.FindAsync([candidate.IncomingEventId], ct);
+            if (receipt?.RejectionCode != "result_already_recorded")
+                continue;
+
+            receipt.RejectionCode = null;
+            candidate.ResolvedAt = clock.GetUtcNow();
+            candidate.ResolvedBy = "system";
+            candidate.ResolutionReason = "Deferred winner confirmed against all official games.";
+            return new TournamentOutcome(tournament.Id, TournamentResultKey, candidate.IncomingEventId,
+                JsonSerializer.Serialize(rows, TournamentCommands.Json));
+        }
+        return null;
     }
 
     private static bool AllGamesCompleted(Tournament tournament) =>

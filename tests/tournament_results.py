@@ -43,7 +43,7 @@ def configure(base, tokens, *, is_demo=False, windows=((3, 10), (2, 2))):
     expect(base, 200, "POST", CUP + "/start", token=owner, key="tournament-start", revision=6)
 
 
-def exercise(dotnet, assembly, scratch, probe, replies, *, invalid_early=False):
+def exercise(dotnet, assembly, scratch, probe, replies, *, invalid_early=False, correction=False):
     tokens = {name: secrets.token_hex(32) for name in ("owner", "captain-a", "captain-b", "operator")}
     environment = tournament_environment(scratch, probe, replies, tokens)
     environment["TournamentAuth__Actors__operator__Role"] = "Operator"
@@ -157,6 +157,11 @@ def exercise(dotnet, assembly, scratch, probe, replies, *, invalid_early=False):
             assert all(datetime.fromisoformat(message["data"]) == datetime.fromisoformat(started["appealsDue"])
                        for message in delivery("AppealsClosed", "g1"))
 
+            if correction:
+                corrected = event("results", "WinnerDetermined", None, final_places,
+                                  status=409, code="result_already_recorded")
+                stop(process)
+                process, base = launch(dotnet, assembly, scratch, environment, log)
             second = start_game("g2")
             assert second["solutionsDue"] == second["appealsDue"]
             both_closed = wait_for(lambda: game("g2"),
@@ -165,7 +170,19 @@ def exercise(dotnet, assembly, scratch, probe, replies, *, invalid_early=False):
             delivery("SolutionsClosed", "g2")
             delivery("AppealsClosed", "g2")
             event("results", "GameFinalized", "g2", first_places)
-            if invalid_early:
+            if correction:
+                assert tournament()["status"] == "Completed"
+                expect(base, 409, "POST", "/internal/events", token=replies["results"],
+                       body=winner, code="official_total_mismatch")
+                stop(process)
+                process, base = launch(dotnet, assembly, scratch, environment, log)
+                expect(base, 202, "POST", "/internal/events", token=replies["results"], body=corrected)
+                expect(base, 409, "POST", "/internal/events", token=replies["results"],
+                       body={**corrected, "data": wrong_totals}, code="event_id_payload_conflict")
+                audit = expect(base, 200, "GET", path, token=tokens["operator"])
+                assert any(row["incomingEventId"] == corrected["id"] and row["resolvedBy"] == "system" for row in audit)
+                winner = corrected
+            elif invalid_early:
                 assert tournament()["status"] == "Running"
                 expect(base, 409, "POST", "/internal/events", token=replies["results"],
                        body=winner, code="official_total_mismatch")
@@ -207,14 +224,14 @@ if __name__ == "__main__":
         raise SystemExit(f"Build Tournament first. Assembly not found: {dll}")
     peer_tokens = {peer: secrets.token_hex(32) for peer in ("scores", "forms", "results")}
     reply_tokens = {peer: secrets.token_hex(32) for peer in peer_tokens}
-    for invalid_early in (False, True):
+    for invalid_early, correction in ((False, False), (True, False), (True, True)):
         with IntegrationProbe(peer_tokens) as probe, tempfile.TemporaryDirectory(prefix="tournament-results-") as directory:
             probe.failed_reserve = True
             server = threading.Thread(target=probe.serve_forever, daemon=True)
             server.start()
             try:
                 exercise(os.environ.get("DOTNET_HOST_PATH", "dotnet"), dll, Path(directory), probe, reply_tokens,
-                         invalid_early=invalid_early)
+                         invalid_early=invalid_early, correction=correction)
             finally:
                 probe.shutdown()
                 server.join()

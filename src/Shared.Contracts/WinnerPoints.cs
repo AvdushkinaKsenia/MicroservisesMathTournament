@@ -13,6 +13,22 @@ public static class WinnerPoints
     public static bool TryNormalize(Standing[] rows, out Standing[] normalized)
     {
         normalized = Normalize(rows);
-        return normalized.All(row => row.Points == ForPlace(row.Place));
+        return HasPlacePoints(normalized);
+    }
+
+    public static bool HasPlacePoints(Standing[] rows) =>
+        rows.All(row => row.Points == ForPlace(row.Place));
+
+    // SharedCompetition: place is one plus the number of strictly better scores.
+    public static bool HasConsistentPlaces(Standing[] rows)
+    {
+        var place = 1;
+        foreach (var group in rows.GroupBy(row => row.Score).OrderByDescending(group => group.Key))
+        {
+            if (group.Any(row => row.Place != place))
+                return false;
+            place += group.Count();
+        }
+        return rows.Length > 0;
     }
 }
