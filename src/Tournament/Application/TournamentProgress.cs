@@ -233,11 +233,13 @@ internal sealed class TournamentProgress(
         var candidates = await db.ResultConflicts.Where(c => c.TournamentId == tournament.Id &&
             c.GameKey == TournamentResultKey && c.AcceptedEventId == rejectedId && c.ResolvedAt == null)
             .OrderBy(c => c.Id).ToListAsync(ct);
+        TournamentOutcome? replacement = null;
+        Standing[]? confirmed = null;
         foreach (var candidate in candidates)
         {
             var rows = ReadStandings(candidate.IncomingPayload);
             if (!WinnerPoints.TryNormalize(rows, out rows) || !WinnerPoints.HasConsistentPlaces(rows) ||
-                !await MatchesGameTotals(tournament, rows, ct))
+                (confirmed is null ? !await MatchesGameTotals(tournament, rows, ct) : !rows.SequenceEqual(confirmed)))
                 continue;
 
             var receipt = await db.Inbox.FindAsync([candidate.IncomingEventId], ct);
@@ -248,10 +250,11 @@ internal sealed class TournamentProgress(
             candidate.ResolvedAt = clock.GetUtcNow();
             candidate.ResolvedBy = "system";
             candidate.ResolutionReason = "Deferred winner confirmed against all official games.";
-            return new TournamentOutcome(tournament.Id, TournamentResultKey, candidate.IncomingEventId,
+            confirmed ??= rows;
+            replacement ??= new TournamentOutcome(tournament.Id, TournamentResultKey, candidate.IncomingEventId,
                 JsonSerializer.Serialize(rows, TournamentCommands.Json));
         }
-        return null;
+        return replacement;
     }
 
     private static bool AllGamesCompleted(Tournament tournament) =>

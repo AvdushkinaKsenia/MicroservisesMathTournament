@@ -163,6 +163,8 @@ def exercise(dotnet, assembly, scratch, probe, replies, *, invalid_early=False, 
                        for message in delivery("AppealsClosed", "g1"))
 
             if correction:
+                repeated = event("results", "WinnerDetermined", None, list(reversed(final_places)),
+                                 status=409, code="result_already_recorded")
                 corrected = event("results", "WinnerDetermined", None, final_places,
                                   status=409, code="result_already_recorded")
                 stop(process)
@@ -184,11 +186,13 @@ def exercise(dotnet, assembly, scratch, probe, replies, *, invalid_early=False, 
                        body=winner, code="official_total_mismatch")
                 stop(process)
                 process, base = launch(dotnet, assembly, scratch, environment, log)
-                expect(base, 202, "POST", "/internal/events", token=replies["results"], body=corrected)
+                for accepted in (repeated, corrected):
+                    expect(base, 202, "POST", "/internal/events", token=replies["results"], body=accepted)
                 expect(base, 409, "POST", "/internal/events", token=replies["results"],
                        body={**corrected, "data": wrong_totals}, code="event_id_payload_conflict")
                 audit = expect(base, 200, "GET", path, token=tokens["operator"])
-                assert any(row["incomingEventId"] == corrected["id"] and row["resolvedBy"] == "system" for row in audit)
+                assert {repeated["id"], corrected["id"]} <= {
+                    row["incomingEventId"] for row in audit if row["resolvedBy"] == "system"}
                 winner = corrected
             elif invalid_early:
                 assert tournament()["status"] == "Running"
