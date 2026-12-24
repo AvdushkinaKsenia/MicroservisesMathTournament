@@ -9,3 +9,7 @@ TestResults/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+/integration/.stand/
+/integration/__pycache__/
+/tests/Integration/__pycache__/
+/integration/.stand-*/
