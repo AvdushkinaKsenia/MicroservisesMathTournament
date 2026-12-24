@@ -194,6 +194,20 @@ def exercise(base, tokens, database, restart, operator):
     restart()
     inbox_state(pending, lambda row: row[0] == "Pending" and row[1] >= scheduled[1] and row[2] >= scheduled[2])
 
+    seen = False
+    for names, games, expected in [
+        (["A", "B"], ["g1", "g2"], "Processed"),
+        (["A", "B"], ["g1", "g2"], "Processed"),
+        (["A", "changed"], ["g1", "g2"], "Quarantined"),
+        (["A", "B"], ["g2", "g1"], "Quarantined"),
+    ]:
+        teams = [{"id": key, "name": name} for key, name in zip("ab", names)]
+        event_id = send("cup-order", "TournamentStartedForResults", None, {
+            "teams": teams if not seen else teams[::-1],
+            "gameIds": games, "tiePolicy": "SharedCompetition"})
+        inbox_state(event_id, lambda row: row[0] == expected)
+        seen = True
+
     begin("cup-restart", ["a", "b"], ["g1"])
     send("cup-restart", "GameStartedForResults", "g1", {"solutionsDue": SOLUTIONS, "appealsDue": APPEALS})
     send("cup-restart", "SolutionsClosed", "g1", SOLUTIONS.replace("T", " "), event_id="a" * 32)

@@ -75,6 +75,15 @@ public sealed class Participant
         }
     }
 
+    internal bool HasVote(string transactionId, int amount)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT amount FROM votes WHERE id = $id";
+        command.Parameters.AddWithValue("$id", transactionId);
+        return command.ExecuteScalar() is long saved && saved == amount;
+    }
+
     public string State(string transactionId)
     {
         using var connection = Open();
@@ -325,7 +334,16 @@ public sealed class Coordinator
             (
                 id TEXT PRIMARY KEY,
                 decision TEXT NOT NULL
-            )
+            );
+
+            CREATE TABLE IF NOT EXISTS requests
+            (
+                id TEXT PRIMARY KEY,
+                first_name TEXT NOT NULL,
+                second_name TEXT NOT NULL,
+                first_amount INTEGER NOT NULL,
+                second_amount INTEGER NOT NULL
+            );
             """;
 
         command.ExecuteNonQuery();
@@ -415,6 +433,31 @@ public sealed class Coordinator
         return savedDecision;
     }
 
+    private void BindRequest(string id, Participant first, Participant second, int a, int b)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction(deferred: false);
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.Parameters.AddWithValue("$id", id);
+        command.Parameters.AddWithValue("$first", first.Name);
+        command.Parameters.AddWithValue("$second", second.Name);
+        command.Parameters.AddWithValue("$a", a);
+        command.Parameters.AddWithValue("$b", b);
+        command.CommandText = """
+            INSERT OR IGNORE INTO requests(id, first_name, second_name, first_amount, second_amount)
+            VALUES ($id, $first, $second, $a, $b)
+            """;
+        command.ExecuteNonQuery();
+        command.CommandText = """
+            SELECT 1 FROM requests WHERE id = $id AND first_name = $first
+                AND second_name = $second AND first_amount = $a AND second_amount = $b
+            """;
+        if (command.ExecuteScalar() is null)
+            throw new InvalidOperationException("transaction_payload_conflict");
+        transaction.Commit();
+    }
+
     // Полный цикл 2PC:
     // 1. Prepare обоих участников.
     // 2. Запись решения в БД координатора.
@@ -427,7 +470,16 @@ public sealed class Coordinator
         int secondAmount,
         bool stopAfterDecision = false)
     {
+        if (firstAmount <= 0 || secondAmount <= 0)
+            throw new InvalidOperationException("invalid_amount");
+
         var savedDecision = Read(transactionId);
+        // Старые решения не содержат параметров. Сверяем оба голоса до выдачи решения.
+        if (savedDecision is not null &&
+            (!first.HasVote(transactionId, firstAmount) || !second.HasVote(transactionId, secondAmount)))
+            throw new InvalidOperationException("transaction_payload_conflict");
+
+        BindRequest(transactionId, first, second, firstAmount, secondAmount);
 
         if (savedDecision is null)
         {

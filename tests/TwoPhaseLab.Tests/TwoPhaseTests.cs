@@ -35,6 +35,24 @@ public sealed class TwoPhaseTests
             coordinator);
     }
 
+    [Theory]
+    [InlineData(10, "Commit")]
+    [InlineData(110, "Abort")]
+    public void RestartRejectsChangedRequestBeforeDeliveringDecision(int amount, string decision)
+    {
+        var s = CreateScenario();
+        Assert.Equal(decision, s.Coordinator.Run("tx", s.A, s.B, 10, amount, true));
+        var restarted = new Coordinator(Path.Combine(s.Root, "coordinator.db"));
+        Assert.Throws<InvalidOperationException>(() => restarted.Run("tx", s.A, s.B, 11, amount));
+        Assert.Throws<InvalidOperationException>(() => restarted.Run("tx", s.A, s.B, 10, amount + 1));
+        Assert.Throws<InvalidOperationException>(() => restarted.Run("tx", s.B, s.A, amount, 10));
+        Assert.Equal("Prepared", s.A.State("tx"));
+        Assert.Equal(100, s.A.Balance);
+        Assert.Equal(decision, restarted.Run("tx", s.A, s.B, 10, amount));
+        Assert.Throws<InvalidOperationException>(() => restarted.Run("tx", s.A, s.B, 11, amount));
+        Assert.Equal(decision == "Commit" ? 90 : 100, s.A.Balance);
+    }
+
     [Fact]
     public void CommitIsDurableAndIdempotentAfterCoordinatorRestart()
     {

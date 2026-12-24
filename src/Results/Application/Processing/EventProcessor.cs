@@ -110,7 +110,13 @@ public sealed class EventProcessor(
 
         if (existing is not null)
         {
-            if (existing.ExpectedTeamIdsJson != teamsJson
+            var savedTeams = await db.TournamentTeams
+                .Where(x => x.TournamentId == message.TournamentId)
+                .ToDictionaryAsync(x => x.TeamId, x => x.Name, cancellationToken);
+
+            if (savedTeams.Count != teamIds.Length
+                || !payload.Teams.All(team => savedTeams.TryGetValue(team!.Id, out var name)
+                    && name == team.Name)
                 || existing.ExpectedGameIdsJson != gamesJson
                 || existing.TiePolicy != payload.TiePolicy)
             {
