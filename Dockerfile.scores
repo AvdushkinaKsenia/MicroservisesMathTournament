@@ -1,0 +1,23 @@
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /source
+COPY . .
+RUN dotnet publish src/Scores.Host/Scores.Host.csproj -c Release -o /publish/scores
+RUN dotnet publish src/Simulator/Simulator.csproj -c Release -o /publish/simulator
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+WORKDIR /app
+RUN mkdir -p /data && chown app:app /data
+EXPOSE 8443
+USER app
+
+FROM runtime AS scores
+COPY --from=build /publish/scores .
+ENV Scores__Database=/data/scores.db
+ENTRYPOINT ["dotnet", "Scores.Host.dll"]
+CMD ["--urls", "https://+:8443"]
+
+FROM runtime AS simulator
+COPY --from=build /publish/simulator .
+ENV Simulator__Database=/data/simulator.db
+ENTRYPOINT ["dotnet", "Simulator.dll"]
+CMD ["--urls", "https://+:8443"]
