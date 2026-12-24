@@ -13,11 +13,14 @@ public sealed class Participant
     private readonly string _file;
 
     public string Name { get; }
+    internal bool SameResource(Participant other) =>
+        Name == other.Name || string.Equals(_file, other._file,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     public Participant(string name, string file)
     {
         Name = name;
-        _file = file;
+        _file = Path.GetFullPath(file);
 
         var directory = Path.GetDirectoryName(
             Path.GetFullPath(file));
@@ -470,6 +473,8 @@ public sealed class Coordinator
         int secondAmount,
         bool stopAfterDecision = false)
     {
+        if (first.SameResource(second))
+            throw new InvalidOperationException("duplicate_participant");
         if (firstAmount <= 0 || secondAmount <= 0)
             throw new InvalidOperationException("invalid_amount");
 

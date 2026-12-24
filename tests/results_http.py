@@ -189,6 +189,9 @@ def exercise(base, tokens, database, restart, operator):
 
     snapshot = {"rows": [{"teamId": "a", "score": 7}, {"teamId": "b", "score": 3}], "appliedVerdicts": ["v1", "v2"]}
     send("cup-restart", "ScoresReady", "g1", snapshot, "scores", "2", expected=400)
+    duplicate_ids = send("cup-restart", "ScoresReady", "g1",
+                         dict(snapshot, appliedVerdicts=["v1", "v1"]), "scores", 2)
+    inbox_state(duplicate_ids, lambda row: row[0] == "Quarantined")
     pending = send("cup-restart", "ScoresReady", "g1", snapshot, "scores", 2)
     scheduled = inbox_state(pending, lambda row: row[0] == "Pending" and row[1] > 0)
     restart()

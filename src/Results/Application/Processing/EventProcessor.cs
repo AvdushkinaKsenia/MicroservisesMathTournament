@@ -341,6 +341,10 @@ public sealed class EventProcessor(
             return EventProcessingResult.Invalid("ScoresReady has an invalid payload.");
         }
 
+        // Check before dependency lookup, including retries from Quarantine.
+        if (payload.AppliedVerdicts.Distinct(StringComparer.Ordinal).Count() != payload.AppliedVerdicts.Count)
+            return EventProcessingResult.Invalid("ScoresReady contains duplicate applied verdict IDs.");
+
         var game = await db.Games
             .FirstOrDefaultAsync(
                 x => x.TournamentId == message.TournamentId

@@ -54,6 +54,23 @@ public sealed class TwoPhaseTests
     }
 
     [Fact]
+    public void DuplicateParticipantCannotReserveFundsOrBindRequest()
+    {
+        var s = CreateScenario();
+        var alias = new Participant("Alias", Path.Combine(s.Root, ".", "a.db"));
+        var sameName = new Participant("A", Path.Combine(s.Root, "other.db"));
+        foreach (var second in new[] { s.A, alias, sameName })
+        {
+            foreach (var amount in new[] { 10, 11 })
+                Assert.Equal("duplicate_participant", Assert.Throws<InvalidOperationException>(
+                    () => s.Coordinator.Run("tx", s.A, second, 10, amount)).Message);
+        }
+        Assert.Equal("Unknown", s.A.State("tx"));
+        Assert.Null(s.Coordinator.Read("tx"));
+        Assert.Equal("Commit", s.Coordinator.Run("tx", s.A, s.B, 100, 100));
+    }
+
+    [Fact]
     public void CommitIsDurableAndIdempotentAfterCoordinatorRestart()
     {
         var scenario = CreateScenario();
