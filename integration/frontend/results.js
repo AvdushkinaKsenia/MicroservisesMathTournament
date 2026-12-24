@@ -83,6 +83,7 @@ async function json(url, signal) {
 }
 
 const connectionLabels = {
+    completed: 'Турнир завершён',
     live: 'Прямой эфир',
     polling: 'Периодическое обновление',
     unavailable: 'Данные временно недоступны'
@@ -110,6 +111,7 @@ function selectTournament() {
 
     let stream;
     let streamReady = false;
+    let finished = false;
     let streamTimer;
     let streamFailures = 0;
     let pollTimer;
@@ -283,6 +285,7 @@ function selectTournament() {
 
         redrawReview?.();
         refreshOfficialAfterChange();
+        finishIfReady();
     }
 
     function officialState() {
@@ -344,7 +347,7 @@ function selectTournament() {
 
     function refreshOfficial() {
         clearTimeout(officialTimer);
-        if (signal.aborted || officialLoading) return;
+        if (signal.aborted || finished || officialLoading) return;
 
         const requested = officialState();
         const missing = requested.games.filter(game => !gameResults.has(game));
@@ -378,6 +381,8 @@ function selectTournament() {
         });
         drawOfficial(summary.status === 'rejected' || games.some(result => result.status === 'rejected'));
 
+        finishIfReady();
+        if (finished) return;
         const current = officialState();
         const newGames = current.games.some(game => !requested.games.includes(game));
         if (newGames || (current.key !== requested.key && standings?.status !== 'Completed')) {
@@ -390,8 +395,21 @@ function selectTournament() {
         }
     }
 
+    function finishIfReady() {
+        if (finished || !board?.complete || standings?.status !== 'Completed' ||
+            !board.games.length || !officialState().games.every(id => gameResults.has(id))) return;
+        finished = true;
+        clearTimeout(officialTimer);
+        clearTimeout(streamTimer);
+        stopPolling();
+        const active = stream;
+        stream = undefined;
+        active?.close();
+        setMode('completed');
+    }
+
     function schedulePoll() {
-        if (signal.aborted || streamReady || pollRequest || pollTimer !== undefined) return;
+        if (signal.aborted || finished || streamReady || pollRequest || pollTimer !== undefined) return;
         pollTimer = setTimeout(() => {
             pollTimer = undefined;
             void poll();
@@ -399,7 +417,7 @@ function selectTournament() {
     }
 
     async function poll() {
-        if (signal.aborted || streamReady || pollRequest) return;
+        if (signal.aborted || finished || streamReady || pollRequest) return;
         const controller = new AbortController();
         pollRequest = controller;
         try {
@@ -429,7 +447,7 @@ function selectTournament() {
     }
 
     function connect() {
-        if (signal.aborted || stream) return;
+        if (signal.aborted || finished || stream) return;
         const source = new EventSource(scores + '/scoreboard/stream');
         stream = source;
 

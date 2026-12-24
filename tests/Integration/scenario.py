@@ -301,6 +301,19 @@ def verify_results_in_browser(stand, *, complete):
         try:
             page = browser.new_page()
             official_requests = []
+            score_requests = []
+            if complete:
+                page.add_init_script("""
+                    window.testStreams = [];
+                    window.EventSource = class extends EventSource {
+                        constructor(...args) {
+                            super(...args);
+                            window.testStreams.push(this);
+                        }
+                    };
+                """)
+                page.on("request", lambda request: score_requests.append(request.url)
+                        if stand.score_route("frontend") in request.url else None)
             page.on("request", lambda request: official_requests.append(request.url)
                     if f"/results-api/api{stand.path}/" in request.url else None)
             if not complete:
@@ -369,9 +382,17 @@ def verify_results_in_browser(stand, *, complete):
                 expect(review.get_by_text("Answer", exact=True)).to_have_count(1)
                 expect(section.get_by_role("table", name="Статистика игры")).to_contain_text("50%")
                 print("PASS: reference answers, error filter and submission statistics", flush=True)
+                expect(section.locator('[data-mode="completed"]')).to_be_visible(timeout=10000)
+                streams = page.evaluate("""path => window.testStreams
+                    .filter(source => source.url.endsWith(path))
+                    .map(source => source.readyState)""", stand.score_route("frontend") + "/stream")
+                assert streams and all(state == 2 for state in streams), streams
+                observed_scores = len(score_requests)
                 observed = len(official_requests)
                 page.wait_for_timeout(5500)
                 assert len(official_requests) == observed, official_requests
+                assert observed_scores and len(score_requests) == observed_scores, score_requests
+                print("PASS: final scoreboard closes SSE and stops Scores requests", flush=True)
                 print("PASS: one official standings GET and one GET per game; no repeat for 5.5s", flush=True)
         finally:
             browser.close()
